@@ -31,8 +31,10 @@ export type FactorKind = (typeof FACTOR_KINDS)[number];
 /**
  * A need is met when it is a held factor or an account already in $accounts.
  * Matched by label AND id, so a factor and an account may share an id.
+ * coalesce: a need without an id gives null, and `NOT null` would let it pass
+ * the "nothing missing" count. Unknown is treated as not met.
  */
-const NEED_MET = '((n:Factor AND n.id IN $factors) OR (n:Account AND n.id IN $accounts))';
+const NEED_MET = 'coalesce(((n:Factor AND n.id IN $factors) OR (n:Account AND n.id IN $accounts)), false)';
 
 export const CYPHER = {
   /**

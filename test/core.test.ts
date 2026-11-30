@@ -183,6 +183,22 @@ describe('core fixture', () => {
     expect(result.locked).toEqual(expect.arrayContaining(['f2', 'clash2']));
   });
 
+  it('a need on a node without an id is never met (null is not "nothing missing")', async () => {
+    load(
+      db,
+      "CREATE (:Account {id:'noid'})-[:HAS_PATH]->(p:RecoveryPath {id:'noid.p1'})-[:NEEDS]->(:Factor {name:'no id'}); " +
+        "MATCH (p:RecoveryPath {id:'noid.p1'}), (f1:Factor {id:'f1'}) CREATE (p)-[:NEEDS]->(f1);",
+    );
+    try {
+      const result = await runScenario(q, {});
+      expect(result.locked).toContain('noid');
+      const e = result.explanations.find((x) => x.account === 'noid')!;
+      expect(e.paths[0]!.missing).toEqual([{ type: 'Factor', id: 'null' }]);
+    } finally {
+      rows(db, "MATCH (n) WHERE n.id IN ['noid', 'noid.p1'] OR n.name = 'no id' DETACH DELETE n");
+    }
+  });
+
   it('rejects scenario ids that do not exist instead of ignoring them', async () => {
     await expect(runScenario(q, { factors: ['nope'] })).rejects.toThrow(/nope/);
     await expect(runScenario(q, { takeover: ['ghost'] })).rejects.toThrow(/ghost/);

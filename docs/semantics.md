@@ -7,7 +7,7 @@ These rules define what the app calls recoverable (Stage 2), and how the advisor
 
 - `Factor` properties: `id`, `name`, `kind`, `location`, and optional `role` (`phone`, `laptop` for devices).
 - `Account` properties: `id`, `name`, and optional `role` (`primary_email`).
-- A need is matched by **label and id**. A factor and an account may share an id; they are different things. A need that points at any other kind of node is never met.
+- A need is matched by **label and id**. A factor and an account may share an id; they are different things. A need that points at any other kind of node is never met. A need on a node without an `id` is never met either (the check treats null as "not met").
 
 ## Recoverable (FR2)
 - An account is recoverable if **at least one** of its paths has **all** of its needs met (OR across paths, AND inside a path).
@@ -101,3 +101,14 @@ The demo persona needs at most 3 rounds, and its measured `rankSpof` times are i
 - Mutation check (manual, 2026-11-30): letting an empty path open failed 68 tests; matching needs by id without the label failed 11.
 - Stage 3: the advisor on a hand-worked fixture (`advisor.cypher`, expectations in `advisor-expected.ts`, written before the code) and on the persona (`persona-expected.ts`). The oracle re-works each persona and random-graph fix with the path added in JS, and brute force over 30 random graphs checks that no single added path beats the first fix. Break-glass: expected lines, round order, and sentinel secrets on every node and relationship.
 - Stage 3 mutation check (manual, 2026-11-30): 10 faults put into the advisor and the sheet. 9 failed tests at once. Dropping needs on unknown labels in the copy passed, so that test was strengthened, and it then failed.
+
+## Import and editor rules (review fixes, 2026-11-30)
+- An import is accepted only if it is a Lockout graph:
+  - every node has exactly one of the labels `Account`, `Factor`, `RecoveryPath`;
+  - relationships are only `HAS_PATH` (account to path) and `NEEDS` (path to factor or account), with no properties;
+  - each path belongs to exactly one account;
+  - the only properties are text: `id`, `name`, `role` (account); `id`, `name`, `kind`, `location`, `role` (factor); `id` (path).
+- Anything else is refused with the reason, and the saved graph stays unchanged.
+- Size caps: 5,000 nodes and 20,000 relationships. Measured at the caps (Node, 3 runs, `test/import-timing.test.ts`): prepare 1.1 s, replace 4.5 to 4.7 s, against the 30 s timeout. The caps keep the replace away from the timeout, which would end the worker in the middle of a write (not verified safe).
+- The path editor refuses to save a path with a need the form cannot show (a need on its own account, or on another kind of node). Saving would drop that need and open the path. The user deletes the path and adds a new one.
+- The persona loads only on a browser's first start (`localStorage` key `lockout.seeded`). A graph the user emptied stays empty after a reload and shows the "Load demo persona" button.

@@ -92,7 +92,8 @@ export async function explain(q: Query, input: ExplainInput): Promise<Explanatio
     const id = String(row.path);
     const path = paths.get(id) ?? { id, needs: 0, empty: true, missing: [] };
     paths.set(id, path);
-    if (row.need === null || row.need === undefined) continue;
+    // `type` is null only when there is no need; a need may lack an id.
+    if (row.type === null || row.type === undefined) continue;
     path.needs++;
     path.empty = false;
     if (row.met !== true) path.missing.push({ type: row.type as ItemRef['type'], id: String(row.need) });

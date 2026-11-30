@@ -5,7 +5,7 @@
  * lost a need would open more easily and show false safety.
  */
 import { FACTOR_KINDS, type ItemRef, type Query } from '../core/model';
-import type { Graph } from './graph';
+import type { Graph, PathNode } from './graph';
 
 export const NAME_LIMIT = 60;
 export const PRIMARY_EMAIL = 'primary_email';
@@ -128,8 +128,26 @@ DETACH DELETE old
 WITH count(*) AS removed
 ${CREATE_PATH}`;
 
+/**
+ * Needs of a saved path that the path form cannot show: a need on its own
+ * account (a self loop) or on a node that is neither a factor nor an account
+ * (from an imported file). Saving the form would drop them and open the path.
+ */
+export function hiddenNeeds(path: PathNode): ItemRef[] {
+  return path.needs.filter((n) => n.type === 'Other' || (n.type === 'Account' && n.id === path.account));
+}
+
 export async function savePath(q: Query, graph: Graph, input: PathInput): Promise<string> {
   existing(graph.accounts, input.account, 'account');
+  if (input.id !== undefined) {
+    const hidden = hiddenNeeds(existing(graph.paths, input.id, 'path'));
+    if (hidden.length > 0) {
+      throw new EditError(
+        `This path also needs ${hidden.map((n) => n.id).join(', ')}, which this form cannot show. ` +
+          'Saving would drop it, so delete the path and add a new one instead.',
+      );
+    }
+  }
   const factors = input.needs.filter((n) => n.type === 'Factor').map((n) => existing(graph.factors, n.id, 'factor').id);
   const accounts = input.needs
     .filter((n) => n.type === 'Account')

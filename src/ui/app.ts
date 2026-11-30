@@ -92,6 +92,8 @@ export function startApp(root: HTMLElement): void {
   let loads = 0;
   /** A graph was drawn and its scenario has not run yet. */
   let unshown = false;
+  /** A toggle clicked while the saved graph was changing; run after the read. */
+  let queuedFlip: { kind: 'factor' | 'account' | 'takeover'; id: string } | undefined;
   let engineStops = 0;
   let shownAt: number | undefined;
 
@@ -434,7 +436,15 @@ export function startApp(root: HTMLElement): void {
       waited = pending;
       base = await waited;
     } while (waited !== pending);
-    if (!base) return;
+    if (!base) {
+      // The saved graph is being changed or read: no result to toggle yet.
+      // Keep the newest toggle and run it when the read is done (see reload).
+      if (holds > 0) {
+        queuedFlip = { kind, id };
+        notify('Saving… the change you clicked follows in a moment.');
+      }
+      return;
+    }
     state = toggle(state, base, kind, id);
     refresh(0, started);
   }
@@ -530,6 +540,10 @@ export function startApp(root: HTMLElement): void {
       if (holds === 0 && unshown) {
         unshown = false;
         refresh();
+        const next = queuedFlip;
+        queuedFlip = undefined;
+        // An id the change removed is left out by toScenario.
+        if (next) void flip(next.kind, next.id);
       }
     }
   }
@@ -600,6 +614,27 @@ export function startApp(root: HTMLElement): void {
       else if (!(error instanceof Superseded)) showFatal(message(error));
     } finally {
       recovering = false;
+    }
+  }
+
+  /**
+   * Set after the first start, so boot loads the persona only into a browser
+   * that never had Lockout. Without it, a graph the user emptied on purpose
+   * became the persona again on the next reload. Not data: just a flag.
+   */
+  const SEEDED_KEY = 'lockout.seeded';
+  function seeded(): boolean {
+    try {
+      return localStorage.getItem(SEEDED_KEY) === '1';
+    } catch {
+      return false; // storage blocked: behave like a first start
+    }
+  }
+  function markSeeded(): void {
+    try {
+      localStorage.setItem(SEEDED_KEY, '1');
+    } catch {
+      // Storage blocked: an empty graph gets the persona again on reload.
     }
   }
 
@@ -690,7 +725,7 @@ export function startApp(root: HTMLElement): void {
       title: 'Start an empty graph?',
       body:
         'Everything saved in this browser is removed. Export it first if you want to keep it. ' +
-        'The demo persona comes back if you reload while the graph is still empty.',
+        'The graph stays empty until you add to it, import a file or load the demo persona.',
       confirm: 'Remove everything',
       danger: true,
     });
@@ -780,10 +815,12 @@ export function startApp(root: HTMLElement): void {
     };
     try {
       const [row] = await q('MATCH (n) RETURN count(n) AS n');
-      if (Number(row?.n) === 0) {
+      // Only a first start gets the persona; a graph the user emptied stays empty.
+      if (Number(row?.n) === 0 && !seeded()) {
         status.textContent = 'Loading the demo persona…';
         await loadPersona();
       }
+      markSeeded();
       await reload();
       hideOverlay();
     } catch (error) {

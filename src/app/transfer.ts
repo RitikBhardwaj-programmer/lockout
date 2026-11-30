@@ -116,6 +116,52 @@ export async function graphProblem(q: Query): Promise<string | null> {
   return null;
 }
 
+/**
+ * Size caps for an import. The replace statement grows faster than linearly
+ * (Node: 5k nodes 2.5 s, 15k nodes 22 s), and a replace that hits the 30 s
+ * timeout would end the worker in the middle of a write, which is not verified
+ * to be safe. These caps keep the replace far below the timeout.
+ */
+export const MAX_IMPORT_NODES = 5_000;
+export const MAX_IMPORT_RELATIONSHIPS = 20_000;
+
+/** The only properties the app reads; all are text. */
+const ALLOWED_PROPERTIES: Record<string, readonly string[]> = {
+  Account: ['id', 'name', 'role'],
+  Factor: ['id', 'name', 'kind', 'location', 'role'],
+  RecoveryPath: ['id'],
+};
+
+/**
+ * Why the graph is not a Lockout graph, or null. Only the three labels, the
+ * two relationship types in their one direction, and text properties the app
+ * knows are accepted, so nothing else is ever saved in this browser.
+ */
+export async function shapeProblem(q: Query): Promise<string | null> {
+  const nodes = await q('MATCH (x) RETURN labels(x) AS labels, properties(x) AS props');
+  for (const { labels, props } of nodes) {
+    const list = labels as string[];
+    const allowed = list.length === 1 ? ALLOWED_PROPERTIES[list[0]!] : undefined;
+    if (!allowed) return `it holds a node labelled ${list.join(':') || '(none)'}; only Account, Factor and RecoveryPath are allowed`;
+    for (const [key, value] of Object.entries((props ?? {}) as Row)) {
+      if (!allowed.includes(key)) return `a ${list[0]} has the property "${key}", which Lockout does not use`;
+      if (typeof value !== 'string') return `the property "${key}" of a ${list[0]} must be text`;
+    }
+  }
+  const [wrong] = await q(`MATCH (s)-[r]->(t)
+WHERE NOT ((type(r) = 'HAS_PATH' AND s:Account AND t:RecoveryPath)
+  OR (type(r) = 'NEEDS' AND s:RecoveryPath AND (t:Factor OR t:Account)))
+RETURN type(r) AS type LIMIT 1`);
+  if (wrong) return `it holds a ${String(wrong.type)} relationship that does not link an account to a path or a path to a need`;
+  const [withProps] = await q('MATCH ()-[r]->() WHERE size(keys(r)) > 0 RETURN type(r) AS type LIMIT 1');
+  if (withProps) return `a ${String(withProps.type)} relationship has properties, which Lockout does not use`;
+  const [loose] = await q(
+    'MATCH (p:RecoveryPath) WHERE COUNT { (:Account)-[:HAS_PATH]->(p) } <> 1 RETURN p.id AS id LIMIT 1',
+  );
+  if (loose) return `the path "${String(loose.id)}" must belong to exactly one account`;
+  return null;
+}
+
 export interface PreparedImport {
   /** The one statement that replaces the saved graph. */
   statement: string;
@@ -140,9 +186,23 @@ export async function prepareImport(engine: Engine, script: string): Promise<Pre
       throw error;
     }
     const q = sessionQuery(session);
-    const problem = await graphProblem(q);
+    const counts = await countGraph(q);
+    if (counts.nodes > MAX_IMPORT_NODES || counts.relationships > MAX_IMPORT_RELATIONSHIPS) {
+      throw new ImportError(
+        `it holds ${counts.nodes} nodes and ${counts.relationships} relationships; ` +
+          `the limit is ${MAX_IMPORT_NODES} and ${MAX_IMPORT_RELATIONSHIPS}`,
+      );
+    }
+    const problem = (await graphProblem(q)) ?? (await shapeProblem(q));
     if (problem !== null) throw new ImportError(problem);
-    return { statement: await createStatement(q), counts: await countGraph(q) };
+    let statement: string;
+    try {
+      statement = await createStatement(q);
+    } catch (error) {
+      // Not expected after shapeProblem, but a value Cypher cannot hold must still say "unchanged".
+      throw new ImportError(error instanceof Error ? error.message : String(error));
+    }
+    return { statement, counts };
   } finally {
     await session.close();
   }

@@ -6,6 +6,7 @@ import {
   deleteItem,
   DEVICE_ROLES,
   EditError,
+  hiddenNeeds,
   NAME_LIMIT,
   pathsRemovedWith,
   PRIMARY_EMAIL,
@@ -357,6 +358,15 @@ export class Editor {
       this.form(
         [
           h('p', { class: 'hint' }, 'A path needs all of its ticked items together. Another path is another way in.'),
+          path && hiddenNeeds(path).length > 0
+            ? h(
+                'p',
+                { class: 'warning' },
+                h('strong', {}, 'This path also needs: '),
+                hiddenNeeds(path).map((n) => all.item(n)).join(', '),
+                '. This form cannot show that need, so it cannot save this path. Delete it and add a new one.',
+              )
+            : null,
           h(
             'div',
             { class: 'needs-picker' },

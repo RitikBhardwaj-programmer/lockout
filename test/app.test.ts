@@ -10,6 +10,7 @@ import {
   saveAccount,
   saveFactor,
   savePath,
+  hiddenNeeds,
 } from '../src/app/edit';
 import { loadGraph, type Graph } from '../src/app/graph';
 import { layoutGraph } from '../src/app/layout';
@@ -81,14 +82,14 @@ describe('export and import (FR11, AC9)', () => {
     expect(content(host.saved)).toEqual(before);
   });
 
-  it('keeps quotes, newlines, other labels, lists and relationship properties', async () => {
+  it('keeps quotes, newlines, backticks and emoji in text properties', async () => {
     await q('MATCH (n) DETACH DELETE n');
     const awkward = 'O\'Brien\\ "x"\n\t; // not a comment `y` é 😀';
-    await q('CREATE (a:Account:`Odd label` {id: $id, name: $name, `odd key`: [1, 2], flag: true, share: 0.5})', {
-      id: 'a;b',
+    await q('CREATE (a:Account {id: $id, name: $name, role: $name})', { id: 'a;b', name: awkward });
+    await q("MATCH (a:Account) CREATE (a)-[:HAS_PATH]->(p:RecoveryPath {id: $id})-[:NEEDS]->(:Factor {id: 'f', name: $name, kind: 'device', location: $name})", {
+      id: awkward,
       name: awkward,
     });
-    await q("MATCH (a:Account) CREATE (a)-[:HAS_PATH {note: $note}]->(:RecoveryPath {id: 'p'})", { note: awkward });
     const before = content(host.saved);
 
     const file = await exportScript(q, new Date());
@@ -107,6 +108,17 @@ describe('export and import (FR11, AC9)', () => {
     ['two accounts with one id', "CREATE (:Account {id: 'x'}), (:Account {id: 'x'});", /two Account nodes/],
     ['two paths with one id', "CREATE (:Account {id: 'x'}), (:RecoveryPath {id: 'p'}), (:RecoveryPath {id: 'p'});", /two RecoveryPath/],
     ['a script that deletes everything', 'MATCH (n) DETACH DELETE n;', /no accounts/],
+    ['a node with another label', "CREATE (:Account {id: 'a'}), (:Unrelated {id: 'payload', token: 'secret'});", /labelled Unrelated/],
+    ['a node with two labels', "CREATE (:Account:Extra {id: 'a'});", /labelled Account:Extra/],
+    ['an unknown property', "CREATE (:Account {id: 'a', password: 'hunter2'});", /property "password"/],
+    ['a property that is not text', "CREATE (:Factor {id: 'f', name: 'x', kind: 'device', location: 1.5}), (:Account {id: 'a'});", /must be text/],
+    ['a list property', "CREATE (:Account {id: 'a', name: ['x']});", /must be text/],
+    ['a relationship the other way', "CREATE (a:Account {id: 'a'})<-[:HAS_PATH]-(:RecoveryPath {id: 'p'});", /HAS_PATH relationship/],
+    ['another relationship type', "CREATE (:Account {id: 'a'})-[:KNOWS]->(:Account {id: 'b'});", /KNOWS relationship/],
+    ['a relationship with properties', "CREATE (:Account {id: 'a'})-[:HAS_PATH {note: 'x'}]->(:RecoveryPath {id: 'p'});", /has properties/],
+    ['a path without an account', "CREATE (:Account {id: 'a'}), (:RecoveryPath {id: 'p'});", /exactly one account/],
+    ['a path of two accounts', "CREATE (a:Account {id: 'a'})-[:HAS_PATH]->(p:RecoveryPath {id: 'p'}), (:Account {id: 'b'})-[:HAS_PATH]->(p);", /exactly one account/],
+    ['too many nodes', "UNWIND range(1, 5001) AS i CREATE (:Account {id: 'a' + toString(i)});", /limit is 5000/],
   ])('rejects %s and keeps the saved graph', async (_name, script, message) => {
     const before = content(host.saved);
     const attempt = prepareImport(host.engine, script);
@@ -218,6 +230,24 @@ describe('editor (FR12)', () => {
       { id: 'bank.p1', account: 'tax', needs: [{ type: 'Factor', id: 'pw' }] },
     ]);
     expect(await countGraph(q)).toMatchObject({ paths: graph.paths.length });
+  });
+
+  it.each([
+    ['a need on its own account', "MATCH (a:Account {id:'bank'}) CREATE (a)-[:HAS_PATH]->(p:RecoveryPath {id:'bank.hidden'}), (p)-[:NEEDS]->(a)"],
+    ['a need on another kind of node', "MATCH (a:Account {id:'bank'}) CREATE (a)-[:HAS_PATH]->(p:RecoveryPath {id:'bank.hidden'}), (p)-[:NEEDS]->(:Device {id:'yubikey'})"],
+  ])('refuses to save a path with %s, because the form would drop it', async (_name, cypher) => {
+    await q(cypher);
+    await q("MATCH (p:RecoveryPath {id:'bank.hidden'}), (f:Factor {id:'pw'}) CREATE (p)-[:NEEDS]->(f)");
+    await reload();
+    const before = content(host.saved);
+    const path = graph.paths.find((p) => p.id === 'bank.hidden')!;
+    expect(hiddenNeeds(path)).toHaveLength(1);
+    await expect(
+      savePath(q, graph, { id: 'bank.hidden', account: 'bank', needs: [{ type: 'Factor', id: 'pw' }, { type: 'Factor', id: 'sim' }] }),
+    ).rejects.toThrow(/cannot show/);
+    expect(content(host.saved)).toEqual(before);
+    // A normal path has no hidden needs.
+    expect(hiddenNeeds(graph.paths.find((p) => p.id === 'bank.p1')!)).toEqual([]);
   });
 
   it.each([
