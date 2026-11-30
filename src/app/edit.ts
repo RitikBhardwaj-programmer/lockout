@@ -233,22 +233,18 @@ function needLabel(graph: Graph, need: ItemRef): string {
 export function describeFixChanges(graph: Graph, fix: FixRef): string {
   const targetName = graph.accounts.find((a) => a.id === fix.target)?.name ?? fix.target;
   const path = fix.path === undefined ? undefined : graph.paths.find((p) => p.id === fix.path);
+  // Name the path by its account and needs: users never see path ids.
+  const needs = path
+    ? path.needs.map((n) => needLabel(graph, n)).join(' and ')
+    : (fix.via ?? []).map((id) => graph.accounts.find((a) => a.id === id)?.name ?? id).join(' and ');
+  const thePath = needs ? `the recovery path of ${targetName} that needs ${needs}` : `a recovery path of ${targetName}`;
   if (fix.kind === 'remove_path') {
-    const needs = path
-      ? path.needs.map((n) => needLabel(graph, n)).join(' + ')
-      : (fix.via ?? []).map((id) => graph.accounts.find((a) => a.id === id)?.name ?? id).join(' + ');
-    return (
-      `Deletes recovery path ${fix.path ?? ''} on ${targetName}` +
-      (needs ? ` (currently recovers through ${needs})` : '') +
-      '. No accounts or factors are deleted.'
-    );
+    return `Deletes ${thePath}. No accounts or factors are deleted.`;
   }
   const spec = plannedFactorSpec(fix.kind, targetName);
   const detail = `${kindLabel(spec.kind)}, ${locationLabel(spec.location)}`;
   if (fix.kind === 'harden_path') {
-    const existingText =
-      path && path.needs.length > 0 ? ` alongside ${path.needs.map((n) => needLabel(graph, n)).join(' + ')}` : '';
-    return `Adds factor "${spec.name}" (${detail}) and updates recovery path ${fix.path ?? ''} on ${targetName} to also need it${existingText}.`;
+    return `Adds factor "${spec.name}" (${detail}) as a new need on ${thePath}. That path then needs both.`;
   }
   if (fix.kind === 'second_email') {
     return (

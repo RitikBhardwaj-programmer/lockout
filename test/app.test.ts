@@ -444,8 +444,15 @@ describe('editor (FR12)', () => {
     await replaceGraph(host.engine, await prepareImport(host.engine, snapshot));
     expect(content(host.saved)).toEqual(beforeUndo);
 
-    expect(describeFixChanges(graph, { kind: 'remove_path', target: 'mail_backup', path: 'mail_backup.p2', via: ['mail'] })).toContain('mail_backup.p2');
-    expect(describeFixChanges(graph, { kind: 'harden_path', target: 'mail_backup', path: 'mail_backup.p2', via: ['mail'] })).toContain('Planned: security key');
+    // The dialog names a path by its account and needs, never by its id.
+    const removeText = describeFixChanges(graph, { kind: 'remove_path', target: 'mail_backup', path: 'mail_backup.p2', via: ['mail'] });
+    expect(removeText).toBe(
+      'Deletes the recovery path of Backup email that needs Primary email. No accounts or factors are deleted.',
+    );
+    const hardenText = describeFixChanges(graph, { kind: 'harden_path', target: 'mail_backup', path: 'mail_backup.p2', via: ['mail'] });
+    expect(hardenText).toContain('Planned: security key for Backup email');
+    expect(hardenText).toContain('as a new need on the recovery path of Backup email that needs Primary email.');
+    expect(`${removeText} ${hardenText}`).not.toContain('mail_backup.p2');
   });
 
   it('applyFix refuses missing targets or paths and paths with hidden needs without writing', async () => {
