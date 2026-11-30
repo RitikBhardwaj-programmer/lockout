@@ -1,15 +1,28 @@
-/** Runs one request against an open database. Separate from worker.ts so tests can use it in Node. */
+/** Runs one statement or script against an open database. Free of worker APIs, so tests use it in Node. */
 import { isWasmTrap } from '@relate/relate-wasm/trap.js';
-import type { Envelope, EngineRequest, EngineResponse } from './protocol';
+import type { Envelope, EngineResponse, Params } from './protocol';
 
 export interface Database {
   execute(query: string, paramsJson?: string | null): string;
   executeScript(script: string, paramsJson?: string | null): string[];
 }
 
-export type StatementRequest = Exclude<EngineRequest, { kind: 'open' }>;
+export type Statement = { id: number; params?: Params } & (
+  | { kind: 'execute'; query: string }
+  | { kind: 'script'; script: string }
+);
 
-export function runRequest(db: Database, request: StatementRequest): EngineResponse {
+/** A thrown value as a response: a trap kills the instance, anything else does not. */
+export function thrown(id: number, error: unknown): EngineResponse {
+  return {
+    id,
+    ok: false,
+    code: isWasmTrap(error) ? 'trap' : 'engine',
+    message: error instanceof Error ? error.message : String(error),
+  };
+}
+
+export function runRequest(db: Database, request: Statement): EngineResponse {
   const { id } = request;
   try {
     const params = request.params ? JSON.stringify(request.params) : null;
@@ -28,11 +41,6 @@ export function runRequest(db: Database, request: StatementRequest): EngineRespo
     }
     return { id, ok: true, envelopes };
   } catch (error) {
-    return {
-      id,
-      ok: false,
-      code: isWasmTrap(error) ? 'trap' : 'engine',
-      message: error instanceof Error ? error.message : String(error),
-    };
+    return thrown(id, error);
   }
 }

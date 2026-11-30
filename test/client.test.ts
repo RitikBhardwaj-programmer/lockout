@@ -180,4 +180,110 @@ describe('EngineClient', () => {
     await expect(result).rejects.toMatchObject({ code: 'crash' });
     expect(worker.terminated).toBe(true);
   });
+
+  describe('scratch databases', () => {
+    async function openScratch() {
+      const session = client.openScratch();
+      await flush();
+      const worker = workers.at(-1)!;
+      if (worker.last.kind === 'open') {
+        worker.succeed();
+        await flush();
+      }
+      worker.reply({ ok: true, envelopes: [] });
+      return { session: await session, worker };
+    }
+
+    it('sends scratch statements with their own kind and handle', async () => {
+      const { session, worker } = await openScratch();
+      const opened = worker.last;
+      expect(opened.kind).toBe('scratch_open');
+
+      const result = session.execute('CREATE (:A)', { x: 1 });
+      await flush();
+      expect(worker.last).toMatchObject({
+        kind: 'scratch_execute',
+        handle: (opened as { handle: number }).handle,
+        query: 'CREATE (:A)',
+        params: { x: 1 },
+      });
+      worker.succeed(8);
+      await expect(result).resolves.toMatchObject({ rows: [{ v: 8 }] });
+    });
+
+    it('gives every scratch database a new handle', async () => {
+      const first = await openScratch();
+      const a = (first.worker.last as { handle: number }).handle;
+      const second = await openScratch();
+      expect((second.worker.last as { handle: number }).handle).not.toBe(a);
+    });
+
+    it('fails a scratch statement that was queued behind a timeout, and sends it to no worker', async () => {
+      const { session, worker } = await openScratch();
+      const { result: slow } = await start('slow');
+      const queued = session.execute('CREATE (:Leak)');
+      queued.catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(100);
+
+      await expect(slow).rejects.toMatchObject({ code: 'timeout' });
+      await expect(queued).rejects.toMatchObject({ code: 'crash' });
+      expect(workers).toHaveLength(1);
+      expect(worker.sent.map((r) => r.kind)).toEqual(['open', 'scratch_open', 'execute']);
+    });
+
+    it('closes without a message when the worker is gone', async () => {
+      const { session, worker } = await openScratch();
+      client.restart();
+      await session.close();
+      expect(workers).toHaveLength(1);
+      expect(worker.sent.map((r) => r.kind)).toEqual(['open', 'scratch_open']);
+    });
+  });
+
+  describe('module loading', () => {
+    const module = {} as WebAssembly.Module;
+
+    it('sends the compiled module to every new worker', async () => {
+      const spawned: FakeWorker[] = [];
+      const loading = new EngineClient(
+        () => {
+          const worker = new FakeWorker();
+          spawned.push(worker);
+          return worker;
+        },
+        { loadModule: async () => module },
+      );
+      for (let i = 0; i < 2; i++) {
+        loading.execute('RETURN 1').catch(() => undefined);
+        await flush();
+        expect(spawned[i]!.sent[0]).toMatchObject({ kind: 'open', module });
+        loading.restart();
+        await flush();
+      }
+    });
+
+    it('reports a module that cannot be loaded as an open error, and tries again next time', async () => {
+      let attempts = 0;
+      const spawned: FakeWorker[] = [];
+      const loading = new EngineClient(
+        () => {
+          const worker = new FakeWorker();
+          spawned.push(worker);
+          return worker;
+        },
+        {
+          loadModule: async () => {
+            if (++attempts === 1) throw new Error('offline');
+            return module;
+          },
+        },
+      );
+      await expect(loading.execute('RETURN 1')).rejects.toMatchObject({ code: 'open', message: 'offline' });
+      expect(spawned).toHaveLength(0);
+      loading.execute('RETURN 1').catch(() => undefined);
+      await flush();
+      expect(spawned).toHaveLength(1);
+      loading.restart();
+    });
+  });
 });
