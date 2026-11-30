@@ -39,7 +39,10 @@ All of these returned the correct rows in tests:
 | Variable-length `[:HAS_PATH\|NEEDS*1..8]`, `length(path)` | Yes |
 | Cycle test with a repeated variable, `(a)-[...*1..8]->(a)` | Yes |
 | Uniqueness constraint, list parameters | Yes |
-| `MERGE`, `UNWIND $rows` of maps | Yes, in a throwaway Node probe; no test yet |
+| `MERGE` | Yes, in a throwaway Node probe; no test yet |
+| `UNWIND $rows` of maps with `CREATE`; a `null` value stores no property | Yes (`src/core/advisor.ts`) |
+| `elementId()`, `labels()`, `keys()`, `properties()` | Yes (Stage 3 tests) |
+| One `CREATE` that chains several new nodes after a `MATCH` | Yes (`src/core/advisor.ts`) |
 | `EXPLAIN` / `PROFILE` | Yes; `plan` is `null` otherwise |
 | `BEGIN` (transactions) | **No**, parse error |
 | Two statements in one `execute()` | **No**, use `executeScript` |
