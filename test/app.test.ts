@@ -1,0 +1,393 @@
+/** The Stage 4 logic under the UI, on REAL Relate WASM: export/import (AC9), edits, views and layout. */
+import type { RelateDb } from '@relate/relate-wasm';
+import { readFileSync } from 'node:fs';
+import { beforeEach, describe, expect, it } from 'vitest';
+import {
+  deleteItem,
+  EditError,
+  newId,
+  pathsRemovedWith,
+  saveAccount,
+  saveFactor,
+  savePath,
+} from '../src/app/edit';
+import { loadGraph, type Graph } from '../src/app/graph';
+import { layoutGraph } from '../src/app/layout';
+import { CallLog, elapsedMs } from '../src/app/log';
+import { NO_LOSS, presetAvailable, scenarioTitle, toggle, toScenario } from '../src/app/scenario-state';
+import { canWrite, hasPlanPrefix, splitStatements } from '../src/app/script';
+import {
+  countGraph,
+  exportScript,
+  ImportError,
+  literal,
+  prepareImport,
+  replaceGraph,
+} from '../src/app/transfer';
+import { needKey, pathKey, scenarioView } from '../src/app/view';
+import type { Query } from '../src/core/model';
+import { PRESETS, runScenario } from '../src/core/scenarios';
+import { PERSONA_PRESETS } from './fixtures/persona-expected';
+import { hostEngine, type HostEngine } from './helpers/host-worker';
+import { load, rows, toQuery } from './helpers/relate';
+
+const persona = readFileSync(new URL('../seed/persona.cypher', import.meta.url), 'utf8');
+const PERSONA_COUNTS = { accounts: 28, factors: 11 };
+const [phone, fire, takeover] = PRESETS as [(typeof PRESETS)[0], (typeof PRESETS)[0], (typeof PRESETS)[0]];
+
+/** Nodes and relationships by their properties, without internal ids. */
+function content(db: RelateDb): string[] {
+  return [
+    ...rows(db, 'MATCH (n) RETURN labels(n) AS l, properties(n) AS p'),
+    ...rows(
+      db,
+      'MATCH (a)-[r]->(b) RETURN a.id AS a, type(r) AS t, b.id AS b, labels(b) AS l, properties(r) AS p',
+    ),
+  ]
+    .map((r) => JSON.stringify(r))
+    .sort();
+}
+
+describe('export and import (FR11, AC9)', () => {
+  let host: HostEngine;
+  let q: Query;
+  beforeEach(async () => {
+    host = await hostEngine();
+    load(host.saved, persona);
+    q = toQuery(host.saved);
+  });
+
+  it('gives the same graph and counts after an export and an import', async () => {
+    const before = content(host.saved);
+    const counts = await countGraph(q);
+    expect(counts).toMatchObject(PERSONA_COUNTS);
+
+    const file = await exportScript(q, new Date('2026-12-01T10:00:00Z'));
+    await host.engine.execute('MATCH (n) DETACH DELETE n');
+    const prepared = await prepareImport(host.engine, file);
+    await replaceGraph(host.engine, prepared);
+
+    expect(prepared.counts).toEqual(counts);
+    expect(await countGraph(q)).toEqual(counts);
+    expect(content(host.saved)).toEqual(before);
+    expect(await exportScript(q, new Date('2026-12-01T10:00:00Z'))).toBe(file);
+  });
+
+  it('resets an edited graph to the persona', async () => {
+    const before = content(host.saved);
+    await q("MATCH (a:Account {id: 'bank'}) SET a.name = 'Changed'");
+    await q("CREATE (:Account {id: 'extra'})");
+    await replaceGraph(host.engine, await prepareImport(host.engine, persona));
+    expect(content(host.saved)).toEqual(before);
+  });
+
+  it('keeps quotes, newlines, other labels, lists and relationship properties', async () => {
+    await q('MATCH (n) DETACH DELETE n');
+    const awkward = 'O\'Brien\\ "x"\n\t; // not a comment `y` é 😀';
+    await q('CREATE (a:Account:`Odd label` {id: $id, name: $name, `odd key`: [1, 2], flag: true, share: 0.5})', {
+      id: 'a;b',
+      name: awkward,
+    });
+    await q("MATCH (a:Account) CREATE (a)-[:HAS_PATH {note: $note}]->(:RecoveryPath {id: 'p'})", { note: awkward });
+    const before = content(host.saved);
+
+    const file = await exportScript(q, new Date());
+    await q('MATCH (n) DETACH DELETE n');
+    await replaceGraph(host.engine, await prepareImport(host.engine, file));
+    expect(content(host.saved)).toEqual(before);
+  });
+
+  it.each([
+    ['a syntax error', 'MATC (n) RETURN n;', /statement 1/],
+    ['an error after good statements', "CREATE (:Account {id: 'x'}); BOGUS;", /statement 2/],
+    ['an empty file', '', /no accounts/],
+    ['only comments', '// nothing here\n', /no accounts/],
+    ['no accounts', "CREATE (:Factor {id: 'f'});", /no accounts/],
+    ['an account without an id', "CREATE (:Account {name: 'x'});", /needs a text id/],
+    ['two accounts with one id', "CREATE (:Account {id: 'x'}), (:Account {id: 'x'});", /two Account nodes/],
+    ['two paths with one id', "CREATE (:Account {id: 'x'}), (:RecoveryPath {id: 'p'}), (:RecoveryPath {id: 'p'});", /two RecoveryPath/],
+    ['a script that deletes everything', 'MATCH (n) DETACH DELETE n;', /no accounts/],
+  ])('rejects %s and keeps the saved graph', async (_name, script, message) => {
+    const before = content(host.saved);
+    const attempt = prepareImport(host.engine, script);
+    await expect(attempt).rejects.toBeInstanceOf(ImportError);
+    await expect(attempt).rejects.toThrow(message);
+    expect(content(host.saved)).toEqual(before);
+    expect(host.scratches.every((s) => s.freed)).toBe(true);
+  });
+
+  it('leaves the saved graph as it was when the replace statement fails', async () => {
+    const before = content(host.saved);
+    await expect(
+      replaceGraph(host.engine, { statement: 'CREATE (:A {v: 1 / 0})', counts: await countGraph(q) }),
+    ).rejects.toMatchObject({ code: 'query' });
+    expect(content(host.saved)).toEqual(before);
+  });
+
+  it('writes literals and refuses values Cypher cannot hold', () => {
+    expect(literal(["a'b", 1, false, null])).toBe("['a\\'b', 1, false, null]");
+    expect(() => literal({})).toThrow();
+    expect(() => literal(Number.NaN)).toThrow();
+  });
+});
+
+describe('editor (FR12)', () => {
+  let host: HostEngine;
+  let q: Query;
+  let graph: Graph;
+  const reload = async () => (graph = await loadGraph(q));
+  beforeEach(async () => {
+    host = await hostEngine();
+    load(host.saved, persona);
+    q = toQuery(host.saved);
+    await reload();
+  });
+
+  it('adds an account, a factor and a path that then opens', async () => {
+    const account = await saveAccount(q, graph, { name: '  Library   card ', primary: false });
+    await reload();
+    const factor = await saveFactor(q, graph, {
+      name: 'Desk codes',
+      kind: 'backup_codes',
+      location: 'office',
+      role: 'phone',
+    });
+    await reload();
+    const path = await savePath(q, graph, {
+      account,
+      needs: [
+        { type: 'Factor', id: factor },
+        { type: 'Account', id: 'bank' },
+      ],
+    });
+    await reload();
+
+    expect(account).toBe('library_card');
+    expect(graph.accounts.find((a) => a.id === account)).toEqual({ id: account, name: 'Library card' });
+    // The role belongs to devices only.
+    expect(graph.factors.find((f) => f.id === factor)).toEqual({
+      id: factor,
+      name: 'Desk codes',
+      kind: 'backup_codes',
+      location: 'office',
+    });
+    expect(graph.paths.find((p) => p.id === path)).toEqual({
+      id: 'library_card.p1',
+      account,
+      needs: [
+        { type: 'Factor', id: factor },
+        { type: 'Account', id: 'bank' },
+      ],
+    });
+    expect((await runScenario(q, {})).locked).toEqual([]);
+    expect((await runScenario(q, { factors: [factor] })).locked).toEqual([account]);
+  });
+
+  it('gives a second item with the same name its own id', async () => {
+    const id = await saveAccount(q, graph, { name: 'Bank', primary: false });
+    expect(id).toBe('bank_2');
+    expect(newId('Ünïcode Name!', [])).toBe('unicode_name');
+    expect(newId('***', ['item'])).toBe('item_2');
+  });
+
+  it('renames without losing paths and moves the primary email to one account', async () => {
+    const paths = graph.paths.length;
+    await saveAccount(q, graph, { id: 'bank', name: 'My bank', primary: true });
+    await reload();
+    expect(graph.accounts.filter((a) => a.role === 'primary_email')).toEqual([
+      { id: 'bank', name: 'My bank', role: 'primary_email' },
+    ]);
+    expect(graph.paths).toHaveLength(paths);
+    await saveAccount(q, graph, { id: 'bank', name: 'My bank', primary: false });
+    await reload();
+    expect(graph.accounts.some((a) => a.role === 'primary_email')).toBe(false);
+    expect(presetAvailable(takeover, graph)).toBe(false);
+    expect(presetAvailable(phone, graph)).toBe(true);
+  });
+
+  it('changes a path in place, also to another account', async () => {
+    await savePath(q, graph, { id: 'bank.p1', account: 'bank', needs: [{ type: 'Factor', id: 'parent' }] });
+    await reload();
+    expect(graph.paths.find((p) => p.id === 'bank.p1')).toMatchObject({
+      account: 'bank',
+      needs: [{ type: 'Factor', id: 'parent' }],
+    });
+    await savePath(q, graph, { id: 'bank.p1', account: 'tax', needs: [{ type: 'Factor', id: 'pw' }] });
+    await reload();
+    expect(graph.paths.filter((p) => p.id === 'bank.p1')).toEqual([
+      { id: 'bank.p1', account: 'tax', needs: [{ type: 'Factor', id: 'pw' }] },
+    ]);
+    expect(await countGraph(q)).toMatchObject({ paths: graph.paths.length });
+  });
+
+  it.each([
+    ['an empty name', () => saveAccount(q, graph, { name: '   ', primary: false })],
+    ['a long name', () => saveAccount(q, graph, { name: 'x'.repeat(61), primary: false })],
+    ['an unknown kind', () => saveFactor(q, graph, { name: 'x', kind: 'secret', location: 'home', role: '' })],
+    ['no location', () => saveFactor(q, graph, { name: 'x', kind: 'device', location: '', role: '' })],
+    ['a path with no needs', () => savePath(q, graph, { account: 'bank', needs: [] })],
+    ['a path that needs itself', () => savePath(q, graph, { account: 'bank', needs: [{ type: 'Account', id: 'bank' }] })],
+    ['a need that does not exist', () => savePath(q, graph, { account: 'bank', needs: [{ type: 'Factor', id: 'no' }] })],
+    ['an account that is gone', () => saveAccount(q, graph, { id: 'gone', name: 'x', primary: false })],
+  ])('refuses %s without writing', async (_name, attempt) => {
+    const before = content(host.saved);
+    await expect(attempt()).rejects.toBeInstanceOf(EditError);
+    expect(content(host.saved)).toEqual(before);
+  });
+
+  it.each([
+    ['account', 'bank'],
+    ['factor', 'sim'],
+  ] as const)('deletes a %s with every path that needs it', async (type, id) => {
+    const expected = pathsRemovedWith(graph, type, id);
+    const paths = graph.paths.length;
+    await deleteItem(q, type, id);
+    await reload();
+    expect(paths - graph.paths.length).toBe(expected);
+    expect(await countGraph(q)).toMatchObject({ paths: graph.paths.length });
+    // No path is left with fewer needs than it had.
+    expect(graph.paths.every((p) => !p.needs.some((n) => n.id === id))).toBe(true);
+  });
+
+  it('deletes one path', async () => {
+    await deleteItem(q, 'path', 'bank.p1');
+    await reload();
+    expect(graph.paths.some((p) => p.id === 'bank.p1')).toBe(false);
+    expect(graph.accounts).toHaveLength(28);
+  });
+});
+
+describe('scenario view, state and layout on the persona', () => {
+  let q: Query;
+  let graph: Graph;
+  beforeEach(async () => {
+    const host = await hostEngine();
+    load(host.saved, persona);
+    q = toQuery(host.saved);
+    graph = await loadGraph(q);
+  });
+
+  const states = (view: ReturnType<typeof scenarioView>, state: string) =>
+    [...view.accounts].filter(([, s]) => s === state).map(([id]) => id);
+
+  it('marks locked accounts, lost factors and the cycle (AC4)', async () => {
+    const result = await runScenario(q, phone.scenario);
+    const view = scenarioView(graph, result);
+    const expected = PERSONA_PRESETS[phone.id]!;
+    expect(states(view, 'cycle')).toEqual(['mail', 'mail_backup']);
+    expect([...states(view, 'locked'), ...states(view, 'cycle')].sort()).toEqual(expected.locked);
+    expect([...view.lostFactors].sort()).toEqual(expected.lostFactors);
+    const mailToBackup = graph.paths.find((p) => p.id === 'mail_backup.p2')!;
+    expect(view.paths.get(pathKey(mailToBackup))).toBe('cycle');
+    expect(view.needs.get(needKey(mailToBackup, 'Account', 'mail'))).toBe('cycle');
+    const bank = graph.paths.find((p) => p.id === 'bank.p1')!;
+    expect(view.paths.get(pathKey(bank))).toBe('blocked');
+    expect(view.needs.get(needKey(bank, 'Factor', 'sim'))).toBe('missing');
+    expect(view.needs.get(needKey(bank, 'Factor', 'pw'))).toBe('ok');
+  });
+
+  it('marks both cycles when the devices are lost', async () => {
+    const view = scenarioView(graph, await runScenario(q, fire.scenario));
+    expect(states(view, 'cycle')).toEqual(['cloud', 'mail', 'mail_backup', 'vault']);
+  });
+
+  it('separates the taken account from the takeover reach', async () => {
+    const result = await runScenario(q, takeover.scenario);
+    const view = scenarioView(graph, result);
+    expect(states(view, 'taken')).toEqual(['mail']);
+    expect(states(view, 'reach')).toEqual(PERSONA_PRESETS[takeover.id]!.takeoverReach);
+    const backup = graph.paths.find((p) => p.id === 'mail_backup.p2')!;
+    expect(view.paths.get(pathKey(backup))).toBe('attacker');
+    // The user's own factors would open it, but the attacker is already there.
+    expect(view.paths.get(pathKey(graph.paths.find((p) => p.id === 'mail.p1')!))).toBe('excluded');
+  });
+
+  it('shows the recovery path of every account when nothing is lost', async () => {
+    const view = scenarioView(graph, await runScenario(q, {}));
+    expect(states(view, 'ok')).toHaveLength(28);
+    expect([...view.paths.values()].filter((s) => s === 'via')).toHaveLength(28);
+  });
+
+  it('turns a preset into explicit losses on the first toggle', async () => {
+    const result = await runScenario(q, phone.scenario);
+    const restored = toggle({ preset: phone.id }, result, 'factor', 'sim');
+    expect(restored).toMatchObject({ preset: null, from: phone.label });
+    expect(toScenario(restored, graph).factors).toEqual(result.lostFactors.filter((f) => f !== 'sim'));
+    expect(scenarioTitle(restored)).toBe('Phone stolen abroad, changed by you');
+
+    const next = await runScenario(q, toScenario(restored, graph));
+    expect(next.locked.length).toBeLessThan(result.locked.length);
+    const lost = toggle(restored, next, 'account', 'bank');
+    expect(toScenario(lost, graph).accounts).toEqual(['bank']);
+  });
+
+  it('is back to no loss when the last loss is removed, and ignores deleted ids', async () => {
+    const one = toggle(NO_LOSS, await runScenario(q, {}), 'factor', 'sim');
+    expect(scenarioTitle(one)).toBe('Your own scenario');
+    expect(toggle(one, await runScenario(q, toScenario(one, graph)), 'factor', 'sim')).toEqual(NO_LOSS);
+    const stale = { preset: null, factors: ['gone', 'sim'], accounts: ['gone'], takeover: [] };
+    expect(toScenario(stale, graph)).toEqual({ factors: ['sim'], accounts: [], takeover: [] });
+  });
+
+  it('lays out columns by recovery round, with every node in its own place', async () => {
+    const result = await runScenario(q, {});
+    const layout = layoutGraph(graph, new Map(result.recovered.map((r) => [r.id, r.round])));
+    expect(layout.factors.size).toBe(11);
+    expect(layout.accounts.size).toBe(28);
+    expect(layout.paths.size).toBe(graph.paths.length);
+    const spots = [...layout.factors.values(), ...layout.accounts.values()].map((p) => `${p.x},${p.y}`);
+    expect(new Set(spots).size).toBe(39);
+    const x = (id: string) => layout.accounts.get(id)!.x;
+    expect(x('bank')).toBeLessThan(x('payments'));
+    expect(x('cloud')).toBeLessThan(x('photos'));
+    for (const f of layout.factors.values()) expect(f.x).toBeLessThan(x('bank'));
+  });
+
+  it('places accounts that never come back, and survives an empty graph', () => {
+    const odd: Graph = { accounts: [{ id: 'a', name: 'a' }], factors: [], paths: [] };
+    expect(layoutGraph(odd, new Map()).accounts.get('a')).toBeDefined();
+    expect(layoutGraph({ accounts: [], factors: [], paths: [] }, new Map()).accounts.size).toBe(0);
+  });
+});
+
+describe('inspect drawer data', () => {
+  it('splits a script into the statements the engine runs', async () => {
+    const host = await hostEngine();
+    const envelopes = await host.engine.executeScript(persona);
+    expect(splitStatements(persona)).toHaveLength(envelopes.length);
+    expect(splitStatements("RETURN ';' AS a; // x;\n/* ; */ RETURN 2;\n// end")).toEqual([
+      "RETURN ';' AS a",
+      '// x;\n/* ; */ RETURN 2',
+    ]);
+  });
+
+  it('offers PROFILE only for statements that cannot write', () => {
+    expect(canWrite("MATCH (a) WHERE a.name = 'delete me' RETURN a // set")).toBe(false);
+    for (const text of [
+      'CREATE (:A)',
+      'match (a) set a.x = 1',
+      'MATCH (a) DETACH DELETE a',
+      'MERGE (:A)',
+      'MATCH (a) REMOVE a.x',
+      'INSERT (:A)',
+      'ALTER SOMETHING',
+    ]) {
+      expect(canWrite(text), text).toBe(true);
+    }
+    expect(hasPlanPrefix('// c\n profile MATCH (n) RETURN n')).toBe(true);
+    expect(hasPlanPrefix('MATCH (n) RETURN n')).toBe(false);
+  });
+
+  it('keeps a bounded log and has no time for a failed call', () => {
+    const log = new CallLog(2);
+    const call = { target: 'saved', kind: 'execute', text: 'RETURN 1' } as const;
+    log.add(call);
+    log.add(call);
+    const last = log.add({ ...call, error: { code: 'query', message: 'no' } });
+    expect(log.list().map((e) => e.seq)).toEqual([2, 3]);
+    expect(log.total).toBe(3);
+    expect(elapsedMs(last)).toBeUndefined();
+    const envelope = { columns: [], rows: [], stats: {}, error: null, elapsed_ms: 1.5 };
+    expect(elapsedMs({ ...call, envelopes: [envelope, envelope] })).toBe(3);
+  });
+});

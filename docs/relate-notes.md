@@ -85,3 +85,17 @@ Estimate: a single-point-of-failure ranking that re-runs the fixpoint once per i
 - Terminating the worker in the middle of a **write**. Only committed writes and read queries were interrupted.
 - Browser storage eviction and `navigator.storage.persist()`.
 - Timings on a slower machine or a phone.
+
+## Stage 4 facts (UI, 2026-11-30)
+
+Checked in Node on Relate 1.4.0 and in the browser pane.
+
+- **One statement is atomic.** A runtime error after `CREATE`, or after `MATCH (x) DETACH DELETE x WITH count(*) AS n CREATE ...`, rolls the whole statement back (tested with `1 / 0`). A script is not atomic. So import and reset replace the saved graph with one statement (`src/app/transfer.ts`).
+- **`PROFILE` runs the statement**, writes included (`PROFILE CREATE (:E)` created a node). `EXPLAIN` does not run it and returns the same plan shape with `profiled: false`. The inspect drawer offers `PROFILE` only for a read, and `EXPLAIN` for anything that could write.
+- Plan shape: `result.plan = { schema: 'relate.plan/v1', profiled, statement, root }`; each operator has `operator`, `details`, `actual` (`rows`, `db_hits`, `total_time_ms`, ...) and `children`.
+- A property list must hold one type: `[1, 2.5, true, 'x']` is `InvalidPropertyType`.
+- One `CREATE` with 5000 nodes and 4999 relationships took 3.5 s; 500 nodes took 70 ms. A personal graph is far below that.
+- `SET a.role = null` removes the property; `UNWIND []` yields no rows, so a "delete then create from a list" needs one statement per shape.
+- **The page compiles the WASM once and sends the module to every worker.** A restarted worker therefore makes no network request. The worker is inlined (`?worker&inline`), so it is a `blob:` URL, not a request to the server. `vite preview` serves the 7.2 MB file gzipped (2.65 MB).
+- Cytoscape rejects quoted names in `font-family`; strip the quotes from the CSS variable.
+- Absolutely positioned hidden text (`.sr-only`) inside a scrolling panel needs a positioned ancestor, or it stretches the page.

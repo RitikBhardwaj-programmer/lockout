@@ -83,7 +83,9 @@ Demo persona:
 
 (Two sets of 3 runs.) On the 30-round timing graph with every account locked, `advise` took 3.3 to 4.3 s (120 candidates, 6 single runs).
 
-Estimate, not measured: in the browser each statement adds a worker round trip of about 0.2 to 0.7 ms (from the Stage 1 timings), so advice for the two device-loss presets would take about 0.6 to 1.3 s. Stage 4 should show the scenario result first and run the advisor and SPOF after it. The worker protocol also needs a way to run statements on a scratch in-memory database; it has none yet.
+Estimate, not measured: in the browser each statement adds a worker round trip of about 0.2 to 0.7 ms (from the Stage 1 timings), so advice for the two device-loss presets would take about 0.6 to 1.3 s. Stage 4 shows the scenario result first and runs the weak points and the advisor after it. The worker protocol now has scratch in-memory databases (`scratch_open`, `scratch_execute`, `scratch_script`, `scratch_close`; no scratch call can reach `opfs://lockout`).
+
+Measured in the browser (Stage 4, production build, headless Chrome, fresh profile, 3 runs each): `runScenario` result on screen in 11 to 47 ms; the advisor finished 0.66 to 1.1 s after the click for "Phone stolen abroad" and 1.0 to 1.5 s for "Laptop and phone lost" (a little above the Node estimate; the result never waits for it).
 
 ## Measured (Stage 2, Node, 3 runs, `test/stage2-timing.test.ts`)
 On the G2 timing graph (30 accounts, 30 productive rounds, a worst case):
