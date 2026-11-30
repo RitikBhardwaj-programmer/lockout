@@ -47,6 +47,7 @@ export class Editor {
     if (item?.type === 'Account') [this.section, this.chosen, this.account] = ['account', item.id, item.id];
     else if (item?.type === 'Factor') [this.section, this.chosen] = ['factor', item.id];
     this.message = '';
+    this.failed = false;
     this.render();
     if (!this.dialog.open) this.dialog.showModal();
   }
@@ -55,6 +56,7 @@ export class Editor {
     this.section = section;
     this.chosen = chosen;
     this.message = '';
+    this.failed = false;
     this.render();
   }
 

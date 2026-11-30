@@ -311,8 +311,11 @@ export function startApp(root: HTMLElement): void {
   setRail(window.innerWidth >= WIDE);
 
   function setDrawer(open: boolean): void {
+    // Focus inside the drawer would be lost when it hides: give it back to the button.
+    const hadFocus = drawer.element.contains(document.activeElement);
     drawer.setOpen(open);
     inspectButton.setAttribute('aria-expanded', String(open));
+    if (!open && hadFocus) inspectButton.focus();
   }
 
   function setTab(next: Tab): void {
@@ -348,7 +351,7 @@ export function startApp(root: HTMLElement): void {
   function renderTab(): void {
     const labels: Record<Tab, string> = {
       why: `Why locked${analysis ? ` (${analysis.result.locked.length})` : ''}`,
-      fixes: `Fixes${analysis ? ` (${analysis.advice ? analysis.advice.fixes.length : '…'})` : ''}`,
+      fixes: `Fixes${analysis && !(analysis.failed && !analysis.advice) ? ` (${analysis.advice ? analysis.advice.fixes.length : '…'})` : ''}`,
       weak: 'Weak points',
     };
     for (const [id, b] of tabButtons) {
@@ -452,6 +455,8 @@ export function startApp(root: HTMLElement): void {
   /** Runs the chosen scenario, shows it, then fills in the weak points and the fixes. */
   function refresh(stepMs = 0, started = performance.now()): void {
     const token = ++generation;
+    // A value from the scenario before would look like this one's.
+    delete document.documentElement.dataset.adviceMs;
     if (holds > 0) {
       // The read that follows the change runs the chosen scenario.
       pending = Promise.resolve(undefined);
@@ -507,7 +512,13 @@ export function startApp(root: HTMLElement): void {
       document.documentElement.dataset.adviceMs = String(Math.round(performance.now() - started));
       renderTab();
     })().catch((error: unknown) => {
-      if (token === generation) fail(error, 'work out this scenario');
+      if (token !== generation || error instanceof Superseded) return;
+      // The result may be on screen already: stop the tabs that still wait.
+      if (analysis) {
+        analysis.failed = true;
+        renderTab();
+      }
+      fail(error, 'work out this scenario');
     });
   }
 
@@ -552,6 +563,7 @@ export function startApp(root: HTMLElement): void {
   async function write(doing: string, change: () => Promise<unknown>): Promise<void> {
     if (busy) throw new EditError('Another change is still being saved.');
     busy = true;
+    const restartsBefore = restarts;
     document.body.classList.add('busy');
     try {
       holds++;
@@ -563,6 +575,11 @@ export function startApp(root: HTMLElement): void {
       }
       await reload();
     } catch (error) {
+      // The user restarted the engine during the change: restartEngine() reports
+      // it and reads the saved graph again. fail() here would see `recovering`
+      // and show the fatal overlay.
+      const restarted = restarts !== restartsBefore && error instanceof EngineError && !isRejection(error);
+      if (restarted) throw error;
       if (!(error instanceof EditError)) fail(error, doing);
       // Show what is saved now. After an engine stop, fail() already does that.
       if (!(error instanceof EngineError) || isRejection(error)) {
@@ -576,6 +593,8 @@ export function startApp(root: HTMLElement): void {
   }
 
   let recovering = false;
+  /** How many times the user restarted the engine (Inspect drawer). */
+  let restarts = 0;
 
   /** Says what happened. After an engine stop it reads the saved graph again. */
   function fail(error: unknown, doing: string): void {
@@ -642,12 +661,14 @@ export function startApp(root: HTMLElement): void {
     await replaceGraph(engine, await prepareImport(engine, persona));
   }
 
+  /** write() reports every error except a refused second change; say that one here. */
+  function busyNotice(error: unknown): void {
+    if (error instanceof EditError) notify(`${error.message} Try again in a moment.`);
+  }
+
   async function loadDemo(): Promise<void> {
     state = NO_LOSS;
-    await write('load the demo persona', loadPersona).then(
-      () => notify('Demo persona loaded.'),
-      () => undefined,
-    );
+    await write('load the demo persona', loadPersona).then(() => notify('Demo persona loaded.'), busyNotice);
   }
 
   async function menuAction(action: () => Promise<void>): Promise<void> {
@@ -706,7 +727,7 @@ export function startApp(root: HTMLElement): void {
         bannerBox.hidden = true;
         notify(`Imported ${plural(accounts, 'account')}, ${plural(factors, 'factor')} and ${plural(paths, 'recovery path')}.`);
       },
-      () => undefined,
+      busyNotice,
     );
   }
 
@@ -757,6 +778,7 @@ export function startApp(root: HTMLElement): void {
   }
 
   async function restartEngine(): Promise<void> {
+    restarts++;
     generation++;
     engineStops = 0;
     engine.restart();

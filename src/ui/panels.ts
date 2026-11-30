@@ -18,6 +18,8 @@ export interface Analysis {
   /** Undefined while the engine is still working on it. */
   spof?: SpofItem[];
   advice?: Advice;
+  /** The engine failed on the weak points or the fixes; what is missing will not come. */
+  failed?: boolean;
   /** Click to rendered result, in ms. */
   elapsed: number;
 }
@@ -219,12 +221,19 @@ export function renderWhy(
   );
 }
 
+const NOT_WORKED_OUT = 'This could not be worked out: the engine failed (see the message at the top). Pick the scenario again to retry.';
+
 const fixName = (names: Names, ref: FixRef): string => `${FIX_LABELS[ref.kind]} for ${names.account(ref.target)}`;
 
 export function renderFixes(target: HTMLElement, names: Names, analysis: Analysis, actions: PanelActions): void {
   const { advice, result, view } = analysis;
   if (!advice) {
-    fill(target, h('p', { class: 'working' }, 'Testing fixes on a scratch copy of your graph…'));
+    fill(
+      target,
+      analysis.failed
+        ? h('p', { class: 'empty' }, NOT_WORKED_OUT)
+        : h('p', { class: 'working' }, 'Testing fixes on a scratch copy of your graph…'),
+    );
     return;
   }
   if (advice.before === 0) {
@@ -307,7 +316,12 @@ export function renderFixes(target: HTMLElement, names: Names, analysis: Analysi
 export function renderWeak(target: HTMLElement, names: Names, analysis: Analysis, actions: PanelActions): void {
   const { spof, result } = analysis;
   if (!spof) {
-    fill(target, h('p', { class: 'working' }, 'Losing one item at a time…'));
+    fill(
+      target,
+      analysis.failed
+        ? h('p', { class: 'empty' }, NOT_WORKED_OUT)
+        : h('p', { class: 'working' }, 'Losing one item at a time…'),
+    );
     return;
   }
   const damaged = result.locked.length > 0;

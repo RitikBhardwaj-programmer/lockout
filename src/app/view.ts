@@ -50,12 +50,13 @@ export function scenarioView(graph: Graph, result: ScenarioResult): ScenarioView
   for (const { id } of graph.accounts) {
     accounts.set(
       id,
+      // Same order as explain() in core/recover.ts: the attacker before "lost".
       taken.has(id)
         ? 'taken'
-        : lost.has(id)
-          ? 'lost'
-          : reach.has(id)
-            ? 'reach'
+        : reach.has(id)
+          ? 'reach'
+          : lost.has(id)
+            ? 'lost'
             : cycleOf.has(id)
               ? 'cycle'
               : locked.has(id)

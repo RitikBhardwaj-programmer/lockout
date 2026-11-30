@@ -27,6 +27,8 @@ export class Drawer {
   private readonly list = h('ol', { class: 'calls' });
   private readonly summary = h('p', { class: 'drawer-summary' });
   private readonly note = h('p', { class: 'drawer-note' });
+  /** Focus moves here on open, so a keyboard user starts inside the drawer. */
+  private readonly heading = h('h2', { tabindex: '-1' }, 'Cypher the app ran');
   private filter: Filter = 'all';
   private pending = false;
 
@@ -59,7 +61,7 @@ export class Drawer {
       h(
         'header',
         {},
-        h('h2', {}, 'Cypher the app ran'),
+        this.heading,
         h('div', { class: 'segments', role: 'group', 'aria-label': 'Filter' }, filterButtons),
         h(
           'div',
@@ -84,7 +86,10 @@ export class Drawer {
 
   setOpen(open: boolean): void {
     this.element.hidden = !open;
-    if (open) this.render();
+    if (open) {
+      this.render();
+      this.heading.focus();
+    }
   }
 
   /** A line under the summary, e.g. how long the first graph took to appear. */

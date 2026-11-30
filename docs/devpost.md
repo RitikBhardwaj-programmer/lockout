@@ -71,7 +71,7 @@ A wrong recovery rule still looks plausible, so the rules were pinned down first
 - Hand-checked fixtures: 13 cases, 5 loss sets and a takeover, plus the three presets.
 - A separate plain JavaScript oracle with two algorithms (simultaneous rounds, and Knaster-Tarski on 60 seeded random graphs).
 - The weak-point ranking is checked against brute force.
-- Over 30 random graphs, brute force found no single added path that beats the advisor's first fix.
+- Over 30 random graphs, brute force tried each of the advisor's 4 fix kinds on every account and found none that beats the advisor's first fix.
 - Mutation checks: letting an empty path open failed 68 tests; matching needs by id without the label failed 11.
 - 292 tests in all. The database tests run against real Relate WASM in Node.
 

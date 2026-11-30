@@ -118,6 +118,8 @@ describe('export and import (FR11, AC9)', () => {
     ['a relationship with properties', "CREATE (:Account {id: 'a'})-[:HAS_PATH {note: 'x'}]->(:RecoveryPath {id: 'p'});", /has properties/],
     ['a path without an account', "CREATE (:Account {id: 'a'}), (:RecoveryPath {id: 'p'});", /exactly one account/],
     ['a path of two accounts', "CREATE (a:Account {id: 'a'})-[:HAS_PATH]->(p:RecoveryPath {id: 'p'}), (:Account {id: 'b'})-[:HAS_PATH]->(p);", /exactly one account/],
+    ['a path that needs one item twice', "CREATE (a:Account {id: 'a'})-[:HAS_PATH]->(p:RecoveryPath {id: 'p'}), (f:Factor {id: 'f', name: 'F', kind: 'device', location: 'home'}), (p)-[:NEEDS]->(f), (p)-[:NEEDS]->(f);", /needs the same item twice/],
+    ['a factor kind the editor cannot show', "CREATE (:Account {id: 'a'}), (:Factor {id: 'f', name: 'F', kind: 'biometric', location: 'home'});", /kind "biometric"/],
     ['too many nodes', "UNWIND range(1, 5001) AS i CREATE (:Account {id: 'a' + toString(i)});", /limit is 5000/],
   ])('rejects %s and keeps the saved graph', async (_name, script, message) => {
     const before = content(host.saved);
@@ -330,6 +332,14 @@ describe('scenario view, state and layout on the persona', () => {
     expect(view.paths.get(pathKey(backup))).toBe('attacker');
     // The user's own factors would open it, but the attacker is already there.
     expect(view.paths.get(pathKey(graph.paths.find((p) => p.id === 'mail.p1')!))).toBe('excluded');
+  });
+
+  it('shows a lost account in the attacker reach as reach, like the explanation', async () => {
+    const reachable = PERSONA_PRESETS[takeover.id]!.takeoverReach[0]!;
+    const result = await runScenario(q, { ...takeover.scenario, accounts: [reachable] });
+    const view = scenarioView(graph, result);
+    expect(view.accounts.get(reachable)).toBe('reach');
+    expect(result.explanations.find((e) => e.account === reachable)?.status).toBe('taken_over');
   });
 
   it('shows the recovery path of every account when nothing is lost', async () => {

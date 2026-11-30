@@ -7,7 +7,7 @@
  * replaces the saved graph. A bad file never touches the saved graph, and a
  * failed replace leaves it as it was.
  */
-import { byId, type Query, type Row } from '../core/model';
+import { byId, FACTOR_KINDS, type Query, type Row } from '../core/model';
 import type { EngineClient, ScratchSession } from '../engine/client';
 import { EngineError } from '../engine/client';
 
@@ -118,7 +118,8 @@ export async function graphProblem(q: Query): Promise<string | null> {
 
 /**
  * Size caps for an import. The replace statement grows faster than linearly
- * (Node: 5k nodes 2.5 s, 15k nodes 22 s), and a replace that hits the 30 s
+ * (Node: 5k nodes 2.5 s, 15k nodes 22 s; at these caps 4.5 to 7.5 s, see
+ * docs/semantics.md), and a replace that hits the 30 s
  * timeout would end the worker in the middle of a write, which is not verified
  * to be safe. These caps keep the replace far below the timeout.
  */
@@ -159,6 +160,16 @@ RETURN type(r) AS type LIMIT 1`);
     'MATCH (p:RecoveryPath) WHERE COUNT { (:Account)-[:HAS_PATH]->(p) } <> 1 RETURN p.id AS id LIMIT 1',
   );
   if (loose) return `the path "${String(loose.id)}" must belong to exactly one account`;
+  // Two equal needs would show twice in "Why locked" and be counted twice.
+  const [twice] = await q(
+    'MATCH (p:RecoveryPath)-[r:NEEDS]->(n) WITH p, n, count(r) AS c WHERE c > 1 RETURN p.id AS id LIMIT 1',
+  );
+  if (twice) return `the path "${String(twice.id)}" needs the same item twice`;
+  // The editor can show only the known kinds; saving would overwrite another one.
+  const [kind] = await q('MATCH (f:Factor) WHERE f.kind IS NOT NULL AND NOT f.kind IN $kinds RETURN f.kind AS kind LIMIT 1', {
+    kinds: [...FACTOR_KINDS],
+  });
+  if (kind) return `a factor has the kind "${String(kind.kind)}", which Lockout does not know`;
   return null;
 }
 

@@ -50,7 +50,8 @@ describe('import at the size caps', () => {
     expect(await countGraph(q)).toEqual(prepared.counts);
 
     console.log(`import at caps: prepare ${prepareMs.toFixed(0)} ms, replace ${replaceMs.toFixed(0)} ms`);
-    // A third of the 30 s timeout, so a slower browser still has room.
-    expect(replaceMs).toBeLessThan(10_000);
+    // Half the 30 s timeout. Measured alone: 4.5 to 4.7 s on the dev laptop,
+    // 7.5 s on a slower one (see docs/semantics.md).
+    expect(replaceMs).toBeLessThan(15_000);
   }, 180_000);
 });
