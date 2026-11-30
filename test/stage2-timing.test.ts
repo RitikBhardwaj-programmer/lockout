@@ -36,5 +36,6 @@ describe('Stage 2 timing', () => {
         `runScenario (30 rounds): ${fullMs.toFixed(0)} ms; rankSpof: ${spofMs.toFixed(0)} ms`,
     );
     expect(fullMs).toBeLessThan(1000);
-  });
+    // rankSpof (54 fixpoints, only reported) can pass vitest's default 5 s on a slow or busy machine.
+  }, 60_000);
 });
