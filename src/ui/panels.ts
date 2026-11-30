@@ -2,7 +2,7 @@
 import { kindLabel, locationLabel, plural } from '../app/labels';
 import { scenarioTitle, type ScenarioState } from '../app/scenario-state';
 import type { ScenarioView } from '../app/view';
-import { FIX_LABELS, type Advice, type FixRef } from '../core/advisor';
+import { fixDetail, FIX_LABELS, type Advice, type FixRef } from '../core/advisor';
 import type { ItemRef } from '../core/model';
 import type { PathExplanation } from '../core/recover';
 import type { ScenarioResult } from '../core/scenarios';
@@ -223,9 +223,33 @@ export function renderWhy(
 
 const NOT_WORKED_OUT = 'This could not be worked out: the engine failed (see the message at the top). Pick the scenario again to retry.';
 
-const fixName = (names: Names, ref: FixRef): string => `${FIX_LABELS[ref.kind]} for ${names.account(ref.target)}`;
+const fixName = (names: Names, ref: FixRef): string =>
+  ref.kind === 'remove_path' || ref.kind === 'harden_path'
+    ? `${FIX_LABELS[ref.kind]} — ${fixDetail(ref, names.account)}`
+    : `${FIX_LABELS[ref.kind]} for ${names.account(ref.target)}`;
 
-export function renderFixes(target: HTMLElement, names: Names, analysis: Analysis, actions: PanelActions): void {
+function fixDetailLine(names: Names, actions: PanelActions, fix: FixRef): HTMLElement {
+  let placed = false;
+  const mark = '\u0000';
+  const text = fixDetail(fix, (id) => {
+    if (id === fix.target && !placed) {
+      placed = true;
+      return mark;
+    }
+    return names.account(id);
+  });
+  const at = text.indexOf(mark);
+  if (at === -1) return h('p', {}, text);
+  return h('p', {}, text.slice(0, at), accountLink(names, actions, fix.target), text.slice(at + 1));
+}
+
+export function renderFixes(
+  target: HTMLElement,
+  names: Names,
+  analysis: Analysis,
+  actions: PanelActions,
+  onApply: (fix: FixRef) => void,
+): void {
   const { advice, result, view } = analysis;
   if (!advice) {
     fill(
@@ -248,7 +272,7 @@ export function renderFixes(target: HTMLElement, names: Names, analysis: Analysi
   fill(
     target,
     advice.fixes.length === 0
-      ? h('p', { class: 'empty' }, 'No single new recovery path brings any account back in this scenario.')
+      ? h('p', { class: 'empty' }, 'No single fix brings any account back in this scenario.')
       : h(
           'ol',
           { class: 'fixes' },
@@ -265,7 +289,7 @@ export function renderFixes(target: HTMLElement, names: Names, analysis: Analysi
                 h('span', { class: 'unit' }, 'locked out'),
               ),
               h('h3', {}, FIX_LABELS[fix.kind]),
-              h('p', {}, 'Add it to ', accountLink(names, actions, fix.target), '.'),
+              fixDetailLine(names, actions, fix),
               h(
                 'p',
                 { class: 'regained' },
@@ -279,6 +303,7 @@ export function renderFixes(target: HTMLElement, names: Names, analysis: Analysi
                   h('summary', {}, `${plural(fix.alternatives.length, 'other fix', 'other fixes')} with the same result`),
                   h('ul', {}, fix.alternatives.map((alt) => h('li', {}, fixName(names, alt)))),
                 ),
+              button('Apply this fix', () => onApply(fix), { class: 'small' }),
             ),
           ),
         ),
@@ -286,15 +311,9 @@ export function renderFixes(target: HTMLElement, names: Names, analysis: Analysi
       h(
         'div',
         { class: 'callout attacker' },
-        h('h3', {}, 'A new recovery path cannot fix these'),
+        h('h3', {}, 'No single fix brings these back'),
         h('p', {}, nameList(names, actions, attacked), '.'),
-        h(
-          'p',
-          {},
-          'The attacker controls them or can reach them. Adding a path does not shrink what the attacker can reach. ',
-          'That needs a path to be removed or replaced, which this advisor does not propose.',
-        ),
-        advice.fixes.length > 0 && h('p', {}, 'The fixes above only help accounts outside the attacker’s reach.'),
+        h('p', {}, 'The attacker controls them, or can still reach them after any one change.'),
       ),
     lost.length > 0 &&
       h(

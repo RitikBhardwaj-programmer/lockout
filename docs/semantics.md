@@ -36,22 +36,33 @@ These rules define what the app calls recoverable (Stage 2), and how the advisor
 - Order: impact (high first), factors before accounts, then id.
 
 ## Advisor (FR7, `src/core/advisor.ts`)
-- A candidate fix adds **one** new recovery path to **one** account that is locked and not excluded (not lost, taken over or in the reach). A path on any other account changes nothing.
-- Four kinds, listed from cheapest. Each adds one new factor, and a scenario that loses its location also loses the fix.
+- A candidate fix either adds **one** new recovery path to **one** locked, non-excluded account (not lost, taken over or in the reach), or—only when `takeoverReach` is non-empty—closes an attacker-usable path (`remove_path` or `harden_path`).
+- Six kinds, listed from cheapest:
 
-| Kind | The new path needs | New factor location |
+| Kind | Change | New factor location |
 |---|---|---|
-| `backup_codes` | new backup codes | `second_place` |
-| `trusted_contact` | a trusted person | `person` |
-| `second_email` | a new email account, which recovers through its own new backup codes | `second_place` |
-| `hardware_key` | a spare hardware key | `carried` |
+| `remove_path` | delete `HAS_PATH` to an attacker-usable path | none |
+| `backup_codes` | add path needing new backup codes | `second_place` |
+| `trusted_contact` | add path needing a trusted person | `person` |
+| `second_email` | add path needing a new email account, which recovers through its own new backup codes | `second_place` |
+| `hardware_key` | add path needing a spare hardware key | `carried` |
+| `harden_path` | add a new spare hardware key as a `NEEDS` edge on an attacker-usable path | `carried` |
 
+- `remove_path` and `harden_path` candidates are generated only when `base.takeoverReach.length > 0`. Candidate paths are every `RecoveryPath` belonging to an account in `base.takeoverReach` (not a `takenOver` account) that has at least one need and whose needs are all `Account` nodes in `takenOver ∪ takeoverReach`.
+- **Guard for `remove_path`:** with the `HAS_PATH` edge removed in scratch, also run `runScenario(scratch, {})`. Reject the removal if any account is locked under no loss that was not already locked in `runScenario(saved, {})`. Only no-loss and the active scenario are checked (not other factor-loss combinations).
 - Every candidate is scored by `runScenario` in Relate on a graph that holds the fix. Only fixes that lower the locked count are listed. The count covers the user's own accounts, not a fix's new email account.
-- Order: fewest locked after, then the cheaper kind, then the account that more paths need, then id. At most 3.
-- A fix whose won-back accounts are all won back by a listed fix is not listed. A fix with exactly the same set appears under `alternatives`. So with a preset the listed kind is usually `backup_codes`, and the other kinds are alternatives.
-- **The saved graph is never written to.** The advisor reads it and copies labels, ids, roles, locations and the two relationship types into a scratch database: a second in-memory `RelateDb` that must be empty. Fix nodes are added and removed there. The copy must give the same locked set as the saved graph, or the advisor stops with an error.
-- `unfixable` lists locked accounts that are lost or in the attacker's hands. **An added path cannot shrink takeover reach**: the advisor only helps accounts outside the reach. Removing the attacker's path would be a different kind of fix, which the advisor does not propose.
+- Order: fewest locked after, then the cheaper kind (`remove_path` first because it costs nothing, `harden_path` last), then the account that more paths need, then id (and path id). At most 3.
+- A fix whose won-back accounts are all won back by a listed fix is not listed. A fix with exactly the same set appears under `alternatives`.
+- **The saved graph is never written to.** The advisor reads it and copies labels, ids, roles, locations and the two relationship types into a scratch database: a second in-memory `RelateDb` that must be empty. Fix nodes and path edits happen only there. The copy must give the same locked set as the saved graph, or the advisor stops with an error.
+- `unfixable` lists locked accounts in `excluded` (lost, taken over, or in `takeoverReach`) that do not appear in `regained` of any valid scored candidate (listed or not). For the persona email takeover, only `mail` (taken over), `streaming`, and `travel` (whose sole path needs `mail`) remain unfixable.
 - When a scenario removes every factor by id, the fixes' new factors are not in that list, so the advisor still proposes them. When the scenario also loses every fix location, it answers with no fixes.
+
+## Apply this fix (`applyFix` in `src/app/edit.ts`)
+- Only this button writes an advisor fix into the saved graph. A dialog first lists exactly what changes (`describeFixChanges`).
+- Added-path kinds create a new factor and a new path on the target. `second_email` also creates the account "Planned: second email" with its own path through new backup codes. `harden_path` adds a new security key as a need of the existing path and keeps its other needs. `remove_path` deletes that path only; no account or factor is deleted.
+- Every created account and factor name starts with "Planned: ", so the break-glass sheet never shows a planned item as one the user already has.
+- Before the write, the app exports the graph to memory. **Undo** (15 s) replaces the graph with that export through the import route. Undo therefore also reverts any edit made after Apply.
+- A new account can get its first recovery path in the same form ("Recovers with", optional): ticked items form one path (AND), saved together with the account.
 
 ## Break-glass sheet (FR8, `src/core/breakglass.ts`)
 - One step per recoverable account, ordered by fixpoint round and then id. Each step uses the path in `via`, so an account named as a method always has an earlier step.
@@ -67,7 +78,7 @@ These rules define what the app calls recoverable (Stage 2), and how the advisor
 |---|---|---|---|
 | Phone stolen abroad | 19 | `mail` and `mail_backup` | primary email (8), bank (16), government locker (18) |
 | Laptop and phone lost | 25 | the one above, and `cloud` and `vault` | primary email (13), bank (22), cloud drive (22) |
-| Primary email taken over | 14 (reach: 10) | none | game store, insurance, investments (13 each) |
+| Primary email taken over | 14 (reach: 10) | none | backup email (11), social network (12), mobile carrier (13) |
 
 ## Measured (Stage 3, Node 24.22.1, 3 runs, `test/stage3-timing.test.ts`)
 To print the numbers: `npx.cmd vitest run test/stage3-timing.test.ts --disableConsoleIntercept --silent=false`
@@ -79,9 +90,9 @@ Demo persona:
 | No loss | 7 to 8 ms | 6 to 9 ms | 0 | 7 | 65 to 93 ms |
 | Phone stolen abroad | 6 ms | 500 to 547 ms | 76 | 715 | 29 to 30 ms |
 | Laptop and phone lost | 5 ms | 640 to 656 ms | 100 | 845 | 11 ms |
-| Email taken over | 6 ms | 124 to 128 ms | 12 | 189 | 35 ms |
+| Email taken over | 6 ms | 488 to 540 ms | 32 | 499 | 35 ms |
 
-(Two sets of 3 runs.) On the 30-round timing graph with every account locked, `advise` took 3.3 to 4.3 s (120 candidates, 6 single runs).
+(Two sets of 3 runs.) On the 30-round timing graph with every account locked, `advise` took 3.3 to 4.3 s (120 candidates, 6 single runs). The email takeover row was measured again after `remove_path` and `harden_path` were added (2026-11-30, two sets of 3 runs; it was 124 to 128 ms with 12 candidates before). While other heavy work ran on the same machine, the same run took up to 1.4 s, and "Phone stolen abroad" up to 1.4 s.
 
 Estimate, not measured: in the browser each statement adds a worker round trip of about 0.2 to 0.7 ms (from the Stage 1 timings), so advice for the two device-loss presets would take about 0.6 to 1.3 s. Stage 4 shows the scenario result first and runs the weak points and the advisor after it. The worker protocol now has scratch in-memory databases (`scratch_open`, `scratch_execute`, `scratch_script`, `scratch_close`; no scratch call can reach `opfs://lockout`).
 

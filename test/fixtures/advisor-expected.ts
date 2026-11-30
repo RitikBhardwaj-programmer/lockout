@@ -1,12 +1,13 @@
 /**
  * Hand-worked expectations for advisor.cypher. Written before advisor.ts.
  *
- * Ranking rules: fewest locked accounts after; then cheapest kind (backup codes,
- * trusted contact, second email, hardware key); then the account more paths need
- * (mail 3, bank 2, alt 1, others 0); then id. A fix that regains only accounts
- * that a higher fix already regains is not listed. A fix with the same regained
- * set is listed as an alternative of the higher one.
+ * Ranking rules: fewest locked accounts after; then cheapest kind (remove path,
+ * backup codes, trusted contact, second email, hardware key, harden path); then
+ * the account more paths need (mail 3, bank 2, alt 1, others 0); then id. A fix
+ * that regains only accounts that a higher fix already regains is not listed. A
+ * fix with the same regained set is listed as an alternative of the higher one.
  */
+import type { FixKind } from '../../src/core/advisor';
 import type { Scenario } from '../../src/core/scenarios';
 
 export interface ExpectedAdvice {
@@ -16,7 +17,7 @@ export interface ExpectedAdvice {
   /** [kind, target, after, regained] in rank order. */
   fixes: [string, string, number, string[]][];
   unfixable: string[];
-  /** Locked accounts a fix can be added to, times 4 kinds. */
+  /** Locked non-excluded accounts x 4 additive kinds, plus 2 per attacker path when takeoverReach > 0. */
   scored: number;
 }
 
@@ -59,7 +60,7 @@ export const ADVISOR_CASES: ExpectedAdvice[] = [
       ['backup_codes', 'tax', 4, ['tax']],
     ],
     unfixable: ['alt', 'mail', 'shop'],
-    scored: 8,
+    scored: 12,
   },
   {
     name: 'no loss',
@@ -128,3 +129,52 @@ export const SHEET_PHONE_LOST = [
   '3. Alt mail via Mail',
   '4. Shop via Mail',
 ];
+
+/** Hand-worked expectation for seed/persona.cypher under "Primary email taken over". */
+export const PERSONA_TAKEOVER_ADVICE: {
+  before: number;
+  fixes: {
+    kind: FixKind;
+    target: string;
+    path: string;
+    via: string[];
+    after: number;
+    regained: string[];
+    alternatives: { kind: FixKind; target: string; path: string; via: string[] }[];
+  }[];
+  unfixable: string[];
+  scored: number;
+} = {
+  before: 14,
+  fixes: [
+    {
+      kind: 'remove_path',
+      target: 'mail_backup',
+      path: 'mail_backup.p2',
+      via: ['mail'],
+      after: 11,
+      regained: ['forum', 'mail_backup', 'university'],
+      alternatives: [{ kind: 'harden_path', target: 'mail_backup', path: 'mail_backup.p2', via: ['mail'] }],
+    },
+    {
+      kind: 'remove_path',
+      target: 'social',
+      path: 'social.p1',
+      via: ['mail'],
+      after: 12,
+      regained: ['music', 'social'],
+      alternatives: [{ kind: 'harden_path', target: 'social', path: 'social.p1', via: ['mail'] }],
+    },
+    {
+      kind: 'remove_path',
+      target: 'carrier',
+      path: 'carrier.p2',
+      via: ['mail'],
+      after: 13,
+      regained: ['carrier'],
+      alternatives: [{ kind: 'harden_path', target: 'carrier', path: 'carrier.p2', via: ['mail'] }],
+    },
+  ],
+  unfixable: ['mail', 'streaming', 'travel'],
+  scored: 32,
+};

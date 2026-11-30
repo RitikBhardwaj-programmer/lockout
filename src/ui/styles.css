@@ -798,6 +798,10 @@ button.fact.cycle {
   font-size: 14px;
 }
 
+.fixes .fix > button {
+  margin-top: var(--s2);
+}
+
 .spof > li {
   padding: var(--s2) 0;
   border-bottom: 1px solid var(--line);
@@ -1023,6 +1027,26 @@ dialog::backdrop {
   margin: var(--s1) 0;
 }
 
+.recovers-with {
+  margin: var(--s3) 0 0;
+  padding: var(--s2) var(--s3) var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.recovers-with > legend {
+  padding: 0 var(--s1);
+  font-weight: 600;
+}
+
+.recovers-with > .hint {
+  margin-top: var(--s1);
+}
+
+.recovers-with .needs-picker fieldset {
+  max-height: 180px;
+}
+
 .status {
   min-height: 1.4em;
   margin-bottom: 0;
@@ -1063,6 +1087,9 @@ dialog::backdrop {
   left: 50%;
   bottom: var(--s5);
   z-index: 45;
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
   transform: translateX(-50%);
   width: max-content;
   max-width: calc(100vw - 32px);
@@ -1071,6 +1098,10 @@ dialog::backdrop {
   color: var(--on-strong);
   border-radius: var(--radius);
   box-shadow: var(--shadow);
+}
+
+.toast button {
+  color: var(--ink);
 }
 
 body.busy {

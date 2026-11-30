@@ -17,7 +17,7 @@ Lockout draws the structure as a graph and answers:
 | Which accounts can I no longer recover after this loss? | Scenario bar: three presets, or tick any item |
 | Why is each one locked? | **Why locked** tab: every path and its missing needs |
 | Which accounts only wait for each other? | **Lockout cycle** callout and highlight |
-| Which one new recovery path helps most? | **Fixes** tab: each fix is re-run before it is shown |
+| Which one change helps most? | **Fixes** tab: each fix is re-run before it is shown; **Apply this fix** writes it, with Undo |
 | Which single item hurts most if lost? | **Weak points** tab |
 | In what order do I get my accounts back? | **Break-glass sheet**, printable, with no secrets |
 
@@ -125,7 +125,7 @@ To look inside the store, use **Inspect Cypher** in the app, or export the graph
 
 ## AI use
 
-Lockout was built with AI coding tools. **Claude Code** (Anthropic) wrote the code, tests and documentation from a written specification and plan that the author approved ([.claude/](.claude/)). A separate Claude Opus reviewer and **OpenAI Codex** (read-only) then reviewed the code, and the findings were fixed. No AI model runs inside the app.
+Lockout was built with AI coding tools. **Claude Code** (Anthropic) wrote the code, tests and documentation from a written specification and plan that the author approved ([.claude/](.claude/)). A separate Claude Opus reviewer and **OpenAI Codex** (read-only) then reviewed the code, and the findings were fixed. **Google Antigravity** (Gemini) built the takeover fixes, the **Apply this fix** button and the first-path option from a written brief, and Claude Code checked that work against the tests and in the browser. No AI model runs inside the app.
 
 ## Third-party tools
 
@@ -146,7 +146,8 @@ Licence notices for the shipped libraries are in [public/THIRD-PARTY-NOTICES.txt
 - A real WASM trap was never reproduced; the restart path is tested with simulated errors.
 - Browser storage eviction is not handled. Export is the backup.
 - Names, kinds and places are printed on the break-glass sheet as typed.
-- The advisor adds one new recovery path at a time. It does not remove a path, so it cannot shrink what an attacker can reach after an email takeover.
+- For a takeover, the advisor proposes removing (`remove_path`) or security-key hardening (`harden_path`) an attacker-usable path when safe under no loss (cutting the persona email takeover from 14 locked accounts to 11), checking only no-loss and the active scenario rather than every other loss combination.
+- **Undo** after **Apply this fix** restores the graph from before the fix, so it also reverts any edit made in between.
 - Imports are limited to 2 MB, 5,000 nodes and 20,000 relationships.
 - Timings in `docs/` come from one Windows 11 machine, not from a phone or a slow computer.
 

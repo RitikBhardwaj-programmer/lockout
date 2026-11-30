@@ -4,8 +4,10 @@
  * Deleting an item also deletes the paths that need it: a path that silently
  * lost a need would open more easily and show false safety.
  */
+import { FIX_FACTOR, type FixKind, type FixRef } from '../core/advisor';
 import { FACTOR_KINDS, type ItemRef, type Query } from '../core/model';
-import type { Graph, PathNode } from './graph';
+import { loadGraph, type Graph, type PathNode } from './graph';
+import { kindLabel, locationLabel } from './labels';
 
 export const NAME_LIMIT = 60;
 export const PRIMARY_EMAIL = 'primary_email';
@@ -185,4 +187,144 @@ DETACH DELETE p, f`,
 
 export async function deleteItem(q: Query, type: Deletable, id: string): Promise<void> {
   await q(DELETE[type], { id });
+}
+
+function plannedName(prefix: string, targetName: string, suffix = ''): string {
+  const full = `${prefix}${targetName}${suffix}`;
+  if (full.length <= NAME_LIMIT) return full;
+  const room = NAME_LIMIT - prefix.length - suffix.length - 1;
+  if (room <= 0) return full.slice(0, NAME_LIMIT);
+  return `${prefix}${targetName.slice(0, room).trimEnd()}…${suffix}`;
+}
+
+function plannedFactorSpec(
+  kind: Exclude<FixKind, 'remove_path'>,
+  targetName: string,
+): { name: string; kind: string; location: string } {
+  const { kind: factorKind, location } = FIX_FACTOR[kind];
+  let name: string;
+  switch (kind) {
+    case 'backup_codes':
+      name = plannedName('Planned: backup codes for ', targetName, ', second place');
+      break;
+    case 'trusted_contact':
+      name = plannedName('Planned: trusted contact for ', targetName);
+      break;
+    case 'hardware_key':
+      name = plannedName('Planned: hardware key for ', targetName);
+      break;
+    case 'second_email':
+      name = 'Planned: backup codes for the second email';
+      break;
+    case 'harden_path':
+      name = plannedName('Planned: security key for ', targetName);
+      break;
+  }
+  return { name, kind: factorKind, location };
+}
+
+function needLabel(graph: Graph, need: ItemRef): string {
+  if (need.type === 'Account') return graph.accounts.find((a) => a.id === need.id)?.name ?? need.id;
+  if (need.type === 'Factor') return graph.factors.find((f) => f.id === need.id)?.name ?? need.id;
+  return need.id;
+}
+
+/** Exact summary of what applying `fix` will change in the saved graph. */
+export function describeFixChanges(graph: Graph, fix: FixRef): string {
+  const targetName = graph.accounts.find((a) => a.id === fix.target)?.name ?? fix.target;
+  const path = fix.path === undefined ? undefined : graph.paths.find((p) => p.id === fix.path);
+  if (fix.kind === 'remove_path') {
+    const needs = path
+      ? path.needs.map((n) => needLabel(graph, n)).join(' + ')
+      : (fix.via ?? []).map((id) => graph.accounts.find((a) => a.id === id)?.name ?? id).join(' + ');
+    return (
+      `Deletes recovery path ${fix.path ?? ''} on ${targetName}` +
+      (needs ? ` (currently recovers through ${needs})` : '') +
+      '. No accounts or factors are deleted.'
+    );
+  }
+  const spec = plannedFactorSpec(fix.kind, targetName);
+  const detail = `${kindLabel(spec.kind)}, ${locationLabel(spec.location)}`;
+  if (fix.kind === 'harden_path') {
+    const existingText =
+      path && path.needs.length > 0 ? ` alongside ${path.needs.map((n) => needLabel(graph, n)).join(' + ')}` : '';
+    return `Adds factor "${spec.name}" (${detail}) and updates recovery path ${fix.path ?? ''} on ${targetName} to also need it${existingText}.`;
+  }
+  if (fix.kind === 'second_email') {
+    return (
+      `Adds account "Planned: second email", adds factor "${spec.name}" (${detail}), ` +
+      `adds a recovery path on "Planned: second email" needing that factor, ` +
+      `and adds a recovery path on ${targetName} needing "Planned: second email".`
+    );
+  }
+  return `Adds factor "${spec.name}" (${detail}) and adds a recovery path on ${targetName} needing it.`;
+}
+
+function checkNeeds(graph: Graph, needs: ItemRef[]): void {
+  for (const n of needs) {
+    if (n.type === 'Factor') existing(graph.factors, n.id, 'factor');
+    else if (n.type === 'Account') existing(graph.accounts, n.id, 'account');
+    else throw new EditError('Choose only factors or accounts for a recovery path.');
+  }
+}
+
+/** Saves an account and, for a new account with needs, creates its first recovery path in one save flow. */
+export async function saveAccountWithPath(
+  q: Query,
+  graph: Graph,
+  input: AccountInput,
+  needs: ItemRef[],
+): Promise<string> {
+  if (input.id === undefined && needs.length > 0) checkNeeds(graph, needs);
+  const id = await saveAccount(q, graph, input);
+  if (input.id === undefined && needs.length > 0) {
+    await savePath(q, await loadGraph(q), { account: id, needs });
+  }
+  return id;
+}
+
+/** Applies one advisor fix to the saved graph. Every created item starts with "Planned: ". */
+export async function applyFix(q: Query, graph: Graph, fix: FixRef): Promise<void> {
+  const target = existing(graph.accounts, fix.target, 'account');
+  if (fix.kind === 'remove_path') {
+    if (!fix.path) throw new EditError('That recovery path no longer exists.');
+    const path = existing(graph.paths, fix.path, 'path');
+    if (path.account !== target.id) throw new EditError('That recovery path belongs to another account.');
+    await deleteItem(q, 'path', path.id);
+    return;
+  }
+
+  const spec = plannedFactorSpec(fix.kind, target.name);
+  if (fix.kind === 'harden_path') {
+    if (!fix.path) throw new EditError('That recovery path no longer exists.');
+    const path = existing(graph.paths, fix.path, 'path');
+    if (path.account !== target.id) throw new EditError('That recovery path belongs to another account.');
+    const hidden = hiddenNeeds(path);
+    if (hidden.length > 0) {
+      throw new EditError(
+        `This path also needs ${hidden.map((n) => n.id).join(', ')}, which cannot be updated here.`,
+      );
+    }
+    const factorId = await saveFactor(q, graph, { ...spec, role: '' });
+    await savePath(q, await loadGraph(q), {
+      id: path.id,
+      account: path.account,
+      needs: [...path.needs, { type: 'Factor', id: factorId }],
+    });
+    return;
+  }
+
+  if (fix.kind === 'second_email') {
+    const emailId = await saveAccount(q, graph, { name: 'Planned: second email', primary: false });
+    let updated = await loadGraph(q);
+    const factorId = await saveFactor(q, updated, { ...spec, role: '' });
+    updated = await loadGraph(q);
+    await savePath(q, updated, { account: emailId, needs: [{ type: 'Factor', id: factorId }] });
+    updated = await loadGraph(q);
+    await savePath(q, updated, { account: target.id, needs: [{ type: 'Account', id: emailId }] });
+    return;
+  }
+
+  const factorId = await saveFactor(q, graph, { ...spec, role: '' });
+  await savePath(q, await loadGraph(q), { account: target.id, needs: [{ type: 'Factor', id: factorId }] });
 }

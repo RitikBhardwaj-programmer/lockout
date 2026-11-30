@@ -3,15 +3,20 @@ import type { RelateDb } from '@relate/relate-wasm';
 import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  applyFix,
   deleteItem,
+  describeFixChanges,
   EditError,
+  hiddenNeeds,
+  NAME_LIMIT,
   newId,
   pathsRemovedWith,
   saveAccount,
+  saveAccountWithPath,
   saveFactor,
   savePath,
-  hiddenNeeds,
 } from '../src/app/edit';
+import { FIX_FACTOR } from '../src/core/advisor';
 import { loadGraph, type Graph } from '../src/app/graph';
 import { layoutGraph } from '../src/app/layout';
 import { CallLog, elapsedMs } from '../src/app/log';
@@ -286,6 +291,183 @@ describe('editor (FR12)', () => {
     await reload();
     expect(graph.paths.some((p) => p.id === 'bank.p1')).toBe(false);
     expect(graph.accounts).toHaveLength(28);
+  });
+
+  it('adds a new account with no first path when nothing is ticked, or with one path in one save', async () => {
+    const initialPaths = graph.paths.length;
+    const bare = await saveAccountWithPath(q, graph, { name: 'Library', primary: false }, []);
+    await reload();
+    expect(graph.accounts.some((a) => a.id === bare)).toBe(true);
+    expect(graph.paths).toHaveLength(initialPaths);
+
+    const withPath = await saveAccountWithPath(q, graph, { name: 'Brokerage', primary: false }, [
+      { type: 'Factor', id: 'pw' },
+      { type: 'Account', id: 'bank' },
+    ]);
+    await reload();
+    expect(graph.accounts.find((a) => a.id === withPath)).toEqual({ id: withPath, name: 'Brokerage' });
+    expect(graph.paths.filter((p) => p.account === withPath)).toEqual([
+      {
+        id: 'brokerage.p1',
+        account: withPath,
+        needs: [
+          { type: 'Factor', id: 'pw' },
+          { type: 'Account', id: 'bank' },
+        ],
+      },
+    ]);
+    expect((await runScenario(q, {})).locked).toEqual(['library']);
+    expect((await runScenario(q, { factors: ['pw'] })).locked).toContain(withPath);
+    expect((await runScenario(q, { accounts: ['bank'] })).locked).toContain(withPath);
+
+    const beforeInvalid = content(host.saved);
+    await expect(
+      saveAccountWithPath(q, graph, { name: 'Orphan', primary: false }, [{ type: 'Factor', id: 'missing' }]),
+    ).rejects.toBeInstanceOf(EditError);
+    expect(content(host.saved)).toEqual(beforeInvalid);
+  });
+
+  it.each(['backup_codes', 'trusted_contact', 'hardware_key'] as const)(
+    'applyFix (%s) adds a Planned factor and path on the target account',
+    async (kind) => {
+      const beforePaths = graph.paths.length;
+      const beforeFactors = graph.factors.length;
+      await applyFix(q, graph, { kind, target: 'bank' });
+      await reload();
+
+      expect(graph.accounts).toHaveLength(28);
+      expect(graph.factors).toHaveLength(beforeFactors + 1);
+      expect(graph.paths).toHaveLength(beforePaths + 1);
+
+      const addedFactor = graph.factors.find((f) => f.name.startsWith('Planned: '))!;
+      expect(addedFactor).toBeDefined();
+      expect(addedFactor).toMatchObject(FIX_FACTOR[kind]);
+      const addedPath = graph.paths.find((p) => p.account === 'bank' && p.id !== 'bank.p1')!;
+      expect(addedPath).toEqual({
+        id: 'bank.p2',
+        account: 'bank',
+        needs: [{ type: 'Factor', id: addedFactor.id }],
+      });
+      expect((await runScenario(q, phone.scenario)).locked.length).toBeLessThan(19);
+    },
+  );
+
+  it('applyFix (second_email) adds a Planned account, factor and two paths, without id collisions on repeat', async () => {
+    const beforeAccounts = graph.accounts.length;
+    const beforeFactors = graph.factors.length;
+    const beforePaths = graph.paths.length;
+
+    await applyFix(q, graph, { kind: 'second_email', target: 'bank' });
+    await reload();
+
+    expect(graph.accounts).toHaveLength(beforeAccounts + 1);
+    expect(graph.factors).toHaveLength(beforeFactors + 1);
+    expect(graph.paths).toHaveLength(beforePaths + 2);
+
+    const email = graph.accounts.find((a) => a.name === 'Planned: second email')!;
+    const codes = graph.factors.find((f) => f.name === 'Planned: backup codes for the second email')!;
+    expect(email).toBeDefined();
+    expect(codes).toMatchObject({ kind: 'backup_codes', location: 'second_place' });
+    expect(graph.paths.find((p) => p.account === email.id)).toEqual({
+      id: `${email.id}.p1`,
+      account: email.id,
+      needs: [{ type: 'Factor', id: codes.id }],
+    });
+    expect(graph.paths.find((p) => p.account === 'bank' && p.id !== 'bank.p1')).toEqual({
+      id: 'bank.p2',
+      account: 'bank',
+      needs: [{ type: 'Account', id: email.id }],
+    });
+    expect((await runScenario(q, phone.scenario)).locked).not.toContain('bank');
+
+    // A second second_email fix on another target gets distinct ids.
+    await applyFix(q, graph, { kind: 'second_email', target: 'gov_id' });
+    await reload();
+    expect(graph.accounts.filter((a) => a.name.startsWith('Planned: '))).toHaveLength(2);
+    expect(graph.factors.filter((f) => f.name.startsWith('Planned: '))).toHaveLength(2);
+    expect(graph.paths).toHaveLength(beforePaths + 4);
+  });
+
+  it('applyFix (harden_path) adds a Planned security key to the existing path while keeping old needs', async () => {
+    const beforePaths = graph.paths.length;
+    const beforeFactors = graph.factors.length;
+    await applyFix(q, graph, { kind: 'harden_path', target: 'mail_backup', path: 'mail_backup.p2', via: ['mail'] });
+    await reload();
+
+    expect(graph.accounts).toHaveLength(28);
+    expect(graph.factors).toHaveLength(beforeFactors + 1);
+    expect(graph.paths).toHaveLength(beforePaths);
+
+    const key = graph.factors.find((f) => f.name.startsWith('Planned: '))!;
+    expect(key).toMatchObject({ kind: 'hardware_key', location: 'carried' });
+    expect(graph.paths.find((p) => p.id === 'mail_backup.p2')).toEqual({
+      id: 'mail_backup.p2',
+      account: 'mail_backup',
+      needs: [
+        { type: 'Factor', id: key.id },
+        { type: 'Account', id: 'mail' },
+      ],
+    });
+    const after = await runScenario(q, takeover.scenario);
+    expect(after.takeoverReach).not.toContain('mail_backup');
+    expect(after.locked).toHaveLength(11);
+  });
+
+  it('applyFix (remove_path) deletes only that path and leaves all accounts and factors', async () => {
+    const beforePaths = graph.paths.length;
+    await applyFix(q, graph, { kind: 'remove_path', target: 'mail_backup', path: 'mail_backup.p2', via: ['mail'] });
+    await reload();
+
+    expect(graph.accounts).toHaveLength(28);
+    expect(graph.factors).toHaveLength(11);
+    expect(graph.paths).toHaveLength(beforePaths - 1);
+    expect(graph.paths.some((p) => p.id === 'mail_backup.p2')).toBe(false);
+    expect(graph.paths.some((p) => p.id === 'mail_backup.p1')).toBe(true);
+    const after = await runScenario(q, takeover.scenario);
+    expect(after.locked).toHaveLength(11);
+  });
+
+  it('keeps Planned names within NAME_LIMIT and supports export/import undo round-trip', async () => {
+    const longId = await saveAccount(q, graph, { name: 'A'.repeat(55), primary: false });
+    await reload();
+    await applyFix(q, graph, { kind: 'backup_codes', target: longId });
+    await reload();
+    const planned = graph.factors.find((f) => f.name.startsWith('Planned: '))!;
+    expect(planned.name.length).toBeLessThanOrEqual(NAME_LIMIT);
+
+    const snapshot = await exportScript(q, new Date('2026-11-30'));
+    const beforeUndo = content(host.saved);
+    await applyFix(q, graph, { kind: 'remove_path', target: 'mail_backup', path: 'mail_backup.p2', via: ['mail'] });
+    await reload();
+    expect(content(host.saved)).not.toEqual(beforeUndo);
+
+    await replaceGraph(host.engine, await prepareImport(host.engine, snapshot));
+    expect(content(host.saved)).toEqual(beforeUndo);
+
+    expect(describeFixChanges(graph, { kind: 'remove_path', target: 'mail_backup', path: 'mail_backup.p2', via: ['mail'] })).toContain('mail_backup.p2');
+    expect(describeFixChanges(graph, { kind: 'harden_path', target: 'mail_backup', path: 'mail_backup.p2', via: ['mail'] })).toContain('Planned: security key');
+  });
+
+  it('applyFix refuses missing targets or paths and paths with hidden needs without writing', async () => {
+    const before = content(host.saved);
+    await expect(applyFix(q, graph, { kind: 'backup_codes', target: 'missing' })).rejects.toBeInstanceOf(EditError);
+    await expect(applyFix(q, graph, { kind: 'remove_path', target: 'bank', path: 'missing.p1' })).rejects.toBeInstanceOf(
+      EditError,
+    );
+    await expect(
+      applyFix(q, graph, { kind: 'harden_path', target: 'bank', path: 'mail_backup.p2' }),
+    ).rejects.toBeInstanceOf(EditError);
+
+    await q(
+      "MATCH (a:Account {id:'bank'}) CREATE (a)-[:HAS_PATH]->(:RecoveryPath {id:'bank.hidden'})-[:NEEDS]->(:Device {id:'yubikey'})",
+    );
+    await reload();
+    const beforeHidden = content(host.saved);
+    await expect(
+      applyFix(q, graph, { kind: 'harden_path', target: 'bank', path: 'bank.hidden' }),
+    ).rejects.toBeInstanceOf(EditError);
+    expect(content(host.saved)).toEqual(beforeHidden);
+    expect(before).not.toEqual(beforeHidden);
   });
 });
 

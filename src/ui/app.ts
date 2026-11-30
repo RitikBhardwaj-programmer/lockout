@@ -4,7 +4,7 @@
  * A newer scenario or a change to the graph makes older work stop.
  */
 import persona from '../../seed/persona.cypher?raw';
-import { EditError } from '../app/edit';
+import { applyFix, describeFixChanges, EditError } from '../app/edit';
 import { EMPTY_GRAPH, loadGraph, type Graph } from '../app/graph';
 import { plural } from '../app/labels';
 import { layoutGraph } from '../app/layout';
@@ -19,7 +19,7 @@ import {
 } from '../app/scenario-state';
 import { exportScript, ImportError, MAX_IMPORT_BYTES, prepareImport, replaceGraph } from '../app/transfer';
 import { scenarioView } from '../app/view';
-import { advise, type ScratchDb } from '../core/advisor';
+import { advise, type FixRef, type ScratchDb } from '../core/advisor';
 import { breakGlass } from '../core/breakglass';
 import type { ItemRef, Query } from '../core/model';
 import { PRESETS, runScenario, type ScenarioResult } from '../core/scenarios';
@@ -27,7 +27,7 @@ import { rankSpof } from '../core/spof';
 import { createEngine, moduleLoader, WASM_BYTES } from '../engine/browser';
 import { EngineError } from '../engine/client';
 import { Drawer } from './drawer';
-import { button, confirmDialog, fill, h } from './dom';
+import { button, confirmDialog, fill, h, type Child } from './dom';
 import { Editor } from './editor';
 import { GraphView } from './graph-view';
 import { names, type Names, type PanelActions } from './names';
@@ -367,7 +367,7 @@ export function startApp(root: HTMLElement): void {
       return;
     }
     if (tab === 'why') renderWhy(tabBody, lookup, analysis, actions, selected);
-    else if (tab === 'fixes') renderFixes(tabBody, lookup, analysis, actions);
+    else if (tab === 'fixes') renderFixes(tabBody, lookup, analysis, actions, (fix) => void applyFixAction(fix));
     else renderWeak(tabBody, lookup, analysis, actions);
   }
 
@@ -404,12 +404,21 @@ export function startApp(root: HTMLElement): void {
     renderScenarioButtons();
   }
 
-  function notify(text: string): void {
-    toast.textContent = text;
+  let toastToken = 0;
+  let toastTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function showToast(content: Child, ms = 5000): void {
+    const token = ++toastToken;
+    clearTimeout(toastTimer);
+    fill(toast, content);
     toast.hidden = false;
-    setTimeout(() => {
-      if (toast.textContent === text) toast.hidden = true;
-    }, 5000);
+    toastTimer = setTimeout(() => {
+      if (toastToken === token) toast.hidden = true;
+    }, ms);
+  }
+
+  function notify(text: string): void {
+    showToast(text, 5000);
   }
 
   function banner(kind: Banner, title: string, detail: string, retry?: () => void): void {
@@ -673,6 +682,63 @@ export function startApp(root: HTMLElement): void {
   async function loadDemo(): Promise<void> {
     state = NO_LOSS;
     await write('load the demo persona', loadPersona).then(() => notify('Demo persona loaded.'), busyNotice);
+  }
+
+  async function applyFixAction(fix: FixRef): Promise<void> {
+    if (busy) {
+      notify('Another change is still being saved. Try again in a moment.');
+      return;
+    }
+    const yes = await confirmDialog({
+      title: 'Apply this fix?',
+      body: describeFixChanges(graph, fix),
+      confirm: 'Apply',
+    });
+    if (!yes) return;
+    if (busy) {
+      notify('Another change is still being saved. Try again in a moment.');
+      return;
+    }
+    let snapshot: string;
+    try {
+      snapshot = await exportScript(q, new Date());
+    } catch (error) {
+      fail(error, 'save a snapshot before applying this fix');
+      return;
+    }
+    try {
+      await write('apply the fix', () => applyFix(q, graph, fix));
+    } catch (error) {
+      if (error instanceof EditError) {
+        if (busy) busyNotice(error);
+        else banner('error', 'Could not apply this fix.', error.message);
+      }
+      return;
+    }
+    let undone = false;
+    showToast(
+      [
+        'Applied. ',
+        button(
+          'Undo',
+          () => {
+            if (undone) return;
+            undone = true;
+            toast.hidden = true;
+            toastToken++;
+            clearTimeout(toastTimer);
+            void write('undo the fix', async () => replaceGraph(engine, await prepareImport(engine, snapshot))).then(
+              () => notify('Undone.'),
+              (error: unknown) => {
+                if (error instanceof EditError) busyNotice(error);
+              },
+            );
+          },
+          { class: 'small' },
+        ),
+      ],
+      15_000,
+    );
   }
 
   async function menuAction(action: () => Promise<void>): Promise<void> {

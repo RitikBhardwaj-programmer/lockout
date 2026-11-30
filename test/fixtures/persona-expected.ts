@@ -59,10 +59,11 @@ export const PERSONA_PRESETS: Record<string, PersonaPreset> = {
     takeoverReach: [
       'carrier', 'forum', 'mail_backup', 'music', 'rides', 'shopping', 'social', 'streaming', 'travel', 'university',
     ],
+    // Closing attacker paths (remove_path) wins back accounts in the reach.
     fixes: [
-      ['gaming', 13, ['gaming']],
-      ['insurance', 13, ['insurance']],
-      ['invest', 13, ['invest']],
+      ['mail_backup', 11, ['forum', 'mail_backup', 'university']],
+      ['social', 12, ['music', 'social']],
+      ['carrier', 13, ['carrier']],
     ],
   },
 };

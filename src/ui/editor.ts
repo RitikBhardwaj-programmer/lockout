@@ -11,6 +11,7 @@ import {
   pathsRemovedWith,
   PRIMARY_EMAIL,
   saveAccount,
+  saveAccountWithPath,
   saveFactor,
   savePath,
   type Deletable,
@@ -208,6 +209,36 @@ export class Editor {
     });
   }
 
+  private choices(
+    legend: string,
+    type: 'Factor' | 'Account',
+    items: { id: string; name: string }[],
+    has?: (type: 'Factor' | 'Account', id: string) => boolean,
+  ): HTMLElement {
+    const sorted = [...items].sort((a, b) => a.name.localeCompare(b.name));
+    return h(
+      'fieldset',
+      {},
+      h('legend', {}, legend),
+      sorted.length === 0
+        ? h('p', { class: 'hint' }, 'None yet.')
+        : sorted.map((item) =>
+            h(
+              'label',
+              { class: 'check' },
+              h('input', { type: 'checkbox', name: type, value: item.id, checked: has?.(type, item.id) ?? false }),
+              h('span', {}, item.name),
+            ),
+          ),
+    );
+  }
+
+  private readNeeds(data: FormData): ItemRef[] {
+    return (['Factor', 'Account'] as const).flatMap((type) =>
+      data.getAll(type).map((id) => ({ type, id: String(id) })),
+    );
+  }
+
   private accountForm(graph: Graph): Child[] {
     const account = graph.accounts.find((a) => a.id === this.chosen);
     return [
@@ -229,18 +260,34 @@ export class Editor {
             h('input', { type: 'checkbox', name: 'primary', checked: account?.role === PRIMARY_EMAIL }),
             h('span', {}, 'This is my primary email (the takeover scenario uses it)'),
           ),
+          !account &&
+            h(
+              'fieldset',
+              { class: 'recovers-with' },
+              h('legend', {}, 'Recovers with (optional)'),
+              h('p', { class: 'hint' }, 'Ticked items all work together as this account’s first recovery path.'),
+              h(
+                'div',
+                { class: 'needs-picker' },
+                this.choices('Factors', 'Factor', graph.factors),
+                this.choices('Accounts', 'Account', graph.accounts),
+              ),
+            ),
           account &&
             button('Edit its recovery paths', () => {
               this.account = account.id;
               this.show('path');
             }),
         ],
-        (q, data) =>
-          saveAccount(q, this.host.graph(), {
+        (q, data) => {
+          const input = {
             id: account?.id,
             name: String(data.get('name') ?? ''),
             primary: data.get('primary') !== null,
-          }),
+          };
+          if (account) return saveAccount(q, this.host.graph(), input);
+          return saveAccountWithPath(q, this.host.graph(), input, this.readNeeds(data));
+        },
         account && { type: 'account', id: account.id, label: account.name },
       ),
     ];
@@ -324,22 +371,6 @@ export class Editor {
     const describe = (p: PathNode, i: number) =>
       `Path ${i + 1}: ${p.needs.map((n) => all.item(n)).join(' + ') || 'no requirements'}`;
     const has = (type: ItemRef['type'], id: string) => path?.needs.some((n) => n.type === type && n.id === id) ?? false;
-    const choices = (legend: string, type: 'Factor' | 'Account', items: { id: string; name: string }[]) =>
-      h(
-        'fieldset',
-        {},
-        h('legend', {}, legend),
-        [...items]
-          .sort((a, b) => a.name.localeCompare(b.name))
-          .map((item) =>
-            h(
-              'label',
-              { class: 'check' },
-              h('input', { type: 'checkbox', name: type, value: item.id, checked: has(type, item.id) }),
-              h('span', {}, item.name),
-            ),
-          ),
-      );
 
     return [
       this.picker(
@@ -372,11 +403,12 @@ export class Editor {
           h(
             'div',
             { class: 'needs-picker' },
-            choices('Factors it needs', 'Factor', graph.factors),
-            choices(
+            this.choices('Factors it needs', 'Factor', graph.factors, has),
+            this.choices(
               'Accounts it needs',
               'Account',
               graph.accounts.filter((a) => a.id !== this.account),
+              has,
             ),
           ),
         ],
@@ -384,9 +416,7 @@ export class Editor {
           savePath(q, this.host.graph(), {
             id: path?.id,
             account: this.account,
-            needs: (['Factor', 'Account'] as const).flatMap((type) =>
-              data.getAll(type).map((id) => ({ type, id: String(id) })),
-            ),
+            needs: this.readNeeds(data),
           }),
         path && { type: 'path', id: path.id, label: `this path of ${all.account(this.account)}` },
       ),
