@@ -29,7 +29,9 @@ export class Drawer {
   private readonly note = h('p', { class: 'drawer-note' });
   /** Focus moves here on open, so a keyboard user starts inside the drawer. */
   private readonly heading = h('h2', { tabindex: '-1' }, 'Cypher the app ran');
-  private filter: Filter = 'all';
+  // The advisor runs hundreds of scratch statements; start on the saved graph's
+  // own Cypher, so the fixpoint rounds are the first thing a reader sees.
+  private filter: Filter = 'saved';
   private pending = false;
 
   constructor(

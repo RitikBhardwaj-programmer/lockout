@@ -426,13 +426,15 @@ export function renderLossList(target: HTMLElement, names: Names, analysis: Anal
           ),
         ),
       ),
+    // Sorted by the label the user reads; items with no place come last.
     [...groups.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([place, factors]) =>
+      .map(([place, factors]) => [place === '' ? '' : locationLabel(place), factors] as const)
+      .sort(([a], [b]) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)))
+      .map(([label, factors]) =>
         h(
           'fieldset',
           {},
-          h('legend', {}, place === '' ? 'No place set' : locationLabel(place)),
+          h('legend', {}, label === '' ? 'No place set' : label),
           h('ul', {}, factors.map((f) => row('factor', f.id, f.name, lostFactors.has(f.id)))),
         ),
       ),

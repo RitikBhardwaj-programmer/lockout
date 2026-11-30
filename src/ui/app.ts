@@ -50,8 +50,12 @@ class Superseded extends Error {}
 const CASCADE_MS = 220;
 const REPLAY_MS = 900;
 const SLOW_OPEN_MS = 2500;
-/** The rail starts open only where the graph keeps enough room beside it. */
-const WIDE = 1500;
+/**
+ * The rail starts open only where the graph keeps enough room beside it.
+ * 1200, so 1280 and 1440 px laptops see which items a preset lost
+ * (measured at 1280: graph 630 px wide beside the rail).
+ */
+const WIDE = 1200;
 
 type Banner = 'error' | 'ok';
 
