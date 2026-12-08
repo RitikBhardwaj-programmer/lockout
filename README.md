@@ -2,7 +2,7 @@
 
 **See which online accounts you would lose with your phone, and how to prevent it. Everything stays in your browser.**
 
-**Live demo:** not published yet. <!-- LIVE_URL: replace this line when GitHub Pages is live. -->
+**Live demo:** <https://ritikbhardwaj-programmer.github.io/lockout/> (Chrome or Edge)
 
 Built for the [Relate by Neo4j Hackathon](https://relate.devpost.com/) (2026).
 
@@ -79,7 +79,7 @@ Lockout cycles are found in TypeScript (strongly connected components over the e
 The same commands work in Windows PowerShell and in a macOS or Linux shell. Development and testing happened on Windows 11; macOS and Linux were not tested by hand. If PowerShell blocks `npm`, type `npm.cmd` instead.
 
 ```sh
-git clone https://github.com/<owner>/lockout.git
+git clone https://github.com/RitikBhardwaj-programmer/lockout.git
 cd lockout
 npm ci
 npm run dev

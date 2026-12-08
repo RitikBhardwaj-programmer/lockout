@@ -13,8 +13,8 @@ See which accounts you would lose with your phone, and fix it before it happens.
 
 ## Links
 
-- Live demo: `<LIVE URL>`
-- Repository (topic `relate`): `<REPOSITORY URL>`
+- Live demo: <https://ritikbhardwaj-programmer.github.io/lockout/>
+- Repository (topic `relate`): <https://github.com/RitikBhardwaj-programmer/lockout>
 - Video: `<VIDEO URL>`
 
 ## Inspiration
