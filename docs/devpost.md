@@ -15,7 +15,7 @@ See which accounts you would lose with your phone, and fix it before it happens.
 
 - Live demo: <https://ritikbhardwaj-programmer.github.io/lockout/>
 - Repository (topic `relate`): <https://github.com/RitikBhardwaj-programmer/lockout>
-- Video: `<VIDEO URL>`
+- Video: <https://www.youtube.com/watch?v=ESQSvT2lQW8>
 
 ## Inspiration
 

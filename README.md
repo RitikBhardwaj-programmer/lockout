@@ -4,6 +4,8 @@
 
 **Live demo:** <https://ritikbhardwaj-programmer.github.io/lockout/> (Chrome or Edge)
 
+**Demo video (1:50):** <https://www.youtube.com/watch?v=ESQSvT2lQW8>
+
 Built for the [Relate by Neo4j Hackathon](https://relate.devpost.com/) (2026).
 
 ## Use case
